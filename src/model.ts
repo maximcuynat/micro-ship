@@ -4,8 +4,10 @@
 // - une piste est un segment d'une case, posé sur une ligne du quadrillage ;
 // - un transistor est centré sur une intersection, ses trois broches rejoignent
 //   les intersections voisines ; aucune piste ne touche son centre ;
-// - les autres blocs (source, masse, interrupteur, poussoir, sortie) occupent une seule
+// - les autres blocs (interrupteur, poussoir, input, output) occupent une seule
 //   intersection et se relient à toutes les pistes qui y arrivent ;
+// - un composant posé (« chip ») est un rectangle : son coin haut-gauche est sa clé, ses
+//   broches sont des intersections de son bord, et aucune piste n'entre dedans ;
 // - un point relie deux pistes qui se croisent.
 
 // Côtés : 0 = haut, 1 = droite, 2 = bas, 3 = gauche.
@@ -16,15 +18,67 @@ export const DY = [-1, 0, 1, 0] as const;
 export const opposite = (side: Side): Side => ((side + 2) % 4) as Side;
 export const quarterTurn = (side: Side): Side => ((side + 1) % 4) as Side;
 
-export const KINDS = ["nmos", "pmos", "source", "ground", "switch", "button", "output"] as const;
+export const KINDS = ["nmos", "pmos", "switch", "button", "input", "output", "chip"] as const;
 export type Kind = (typeof KINDS)[number];
+/** Les blocs qu'un outil de la barre peut poser. Un composant se glisse depuis l'arborescence. */
+export const TOOL_KINDS = KINDS.filter((kind): kind is Exclude<Kind, "chip"> => kind !== "chip");
+
+export interface Pin {
+  name: string;
+  kind: "input" | "output";
+  side: Side;
+  /** Distance au coin haut-gauche le long du côté, en cases (les coins sont exclus). */
+  offset: number;
+}
+
+/** La forme d'un composant vu de dehors. */
+export interface Footprint {
+  name: string;
+  w: number;
+  h: number;
+  pins: Pin[];
+}
+
+/** Donne la forme d'un composant, ou null s'il n'existe pas ou ne peut pas être posé ici. */
+export type Footprints = (ref: string) => Footprint | null;
 
 export interface Comp {
   kind: Kind;
   /** Côté de la grille (transistors uniquement). */
   dir: Side;
-  /** État de l'entrée : interrupteur basculé, ou poussoir enfoncé. */
+  /** État de l'entrée : interrupteur ou input basculé, ou poussoir enfoncé. */
   on: boolean;
+  /** Nom de la broche (input et output uniquement), unique dans le circuit. */
+  name?: string;
+  /** Composant posé : identifiant de sa définition, et sa forme au moment de la lecture. */
+  ref?: string;
+  foot?: Footprint;
+}
+
+export const NAME_MAX = 8;
+export const isPort = (comp: Comp | undefined): boolean => comp?.kind === "input" || comp?.kind === "output";
+
+const nameTaken = (c: Circuit, name: string, except: string) =>
+  [...c.comps].some(([key, comp]) => key !== except && isPort(comp) && comp.name === name);
+
+/** Premier nom libre : A, B, C… pour les inputs ; S, S1, S2… pour les outputs. */
+function freeName(c: Circuit, kind: Kind, except: string): string {
+  for (let i = 0; ; i++) {
+    const name =
+      kind === "output"
+        ? `S${i || ""}`
+        : `${String.fromCharCode(65 + (i % 18))}${Math.floor(i / 18) || ""}`; // A à R : S est aux outputs
+    if (!nameTaken(c, name, except)) return name;
+  }
+}
+
+/** Renomme une broche. Refusé si le nom est vide, trop long ou déjà pris. */
+export function renamePort(c: Circuit, key: string, name: string): boolean {
+  const comp = c.comps.get(key);
+  const next = name.trim();
+  if (!comp || !isPort(comp) || next === "" || next.length > NAME_MAX || nameTaken(c, next, key)) return false;
+  comp.name = next;
+  return true;
 }
 
 export interface Circuit {
@@ -72,6 +126,58 @@ export function wireEnds(key: string) {
   return dir === "h" ? { x0, y0, x1: x0 + 1, y1: y0 } : { x0, y0, x1: x0, y1: y0 + 1 };
 }
 
+// ---------- Composants posés ----------
+
+export function pinPosition(x: number, y: number, foot: Footprint, pin: { side: Side; offset: number }) {
+  if (pin.side === 0) return { x: x + pin.offset, y };
+  if (pin.side === 2) return { x: x + pin.offset, y: y + foot.h };
+  return { x: pin.side === 3 ? x : x + foot.w, y: y + pin.offset };
+}
+
+/** Le composant posé dont le rectangle couvre cette intersection. */
+export function chipAt(c: Circuit, x: number, y: number) {
+  for (const [key, comp] of c.comps) {
+    if (!comp.foot) continue;
+    const at = parseVertex(key);
+    if (x >= at.x && x <= at.x + comp.foot.w && y >= at.y && y <= at.y + comp.foot.h) {
+      return { key, comp, foot: comp.foot, ...at };
+    }
+  }
+  return null;
+}
+
+const isPinAt = (chip: NonNullable<ReturnType<typeof chipAt>>, x: number, y: number) =>
+  chip.foot.pins.some((pin) => {
+    const at = pinPosition(chip.x, chip.y, chip.foot, pin);
+    return at.x === x && at.y === y;
+  });
+
+/** Une piste ne passe ni à l'intérieur ni le long d'un composant : elle n'y touche que ses broches. */
+function wireAllowed(c: Circuit, x0: number, y0: number, x1: number, y1: number): boolean {
+  const a = chipAt(c, x0, y0);
+  const b = chipAt(c, x1, y1);
+  if (a && b && a.key === b.key) return false;
+  return (!a || isPinAt(a, x0, y0)) && (!b || isPinAt(b, x1, y1));
+}
+
+/** Les blocs qui occupent une partie de la place qu'un bloc prendrait en (x, y). */
+function overlapping(c: Circuit, x: number, y: number, comp: Comp): string[] {
+  const w = comp.foot?.w ?? 0;
+  const h = comp.foot?.h ?? 0;
+  return [...c.comps]
+    .filter(([key, other]) => {
+      // Deux blocs d'une seule intersection se gênent seulement s'ils sont au même endroit :
+      // c'est le cas géré par le remplacement habituel.
+      if (!comp.foot && !other.foot) return false;
+      const at = parseVertex(key);
+      return at.x <= x + w && at.x + (other.foot?.w ?? 0) >= x && at.y <= y + h && at.y + (other.foot?.h ?? 0) >= y;
+    })
+    .map(([key]) => key);
+}
+
+/** Un composant ne se pose que sur une place libre, et aucun bloc ne se pose sur un composant. */
+export const canPlace = (c: Circuit, x: number, y: number, comp: Comp): boolean => overlapping(c, x, y, comp).length === 0;
+
 // ---------- Lecture ----------
 
 /**
@@ -88,6 +194,51 @@ export function armsAt(c: Circuit, x: number, y: number): (string | null)[] {
     // Le voisin nous présente son côté opposé à `side` : il y a une broche sauf si c'est le dos de sa grille.
     return neighbour && isTransistor(neighbour) && side !== neighbour.dir ? key : null;
   });
+}
+
+/**
+ * Vrai s'il y a déjà de quoi se raccorder ici : un bloc, une broche, une piste ou un point.
+ * Une pose de piste qui y arrive est terminée.
+ */
+export function isConnection(c: Circuit, x: number, y: number): boolean {
+  const key = vertexKey(x, y);
+  // Sur un composant posé, seules les broches comptent : le reste du rectangle refuse les pistes.
+  const chip = chipAt(c, x, y);
+  if (chip) return isPinAt(chip, x, y);
+  return c.comps.has(key) || c.points.has(key) || armsAt(c, x, y).some((arm) => arm !== null);
+}
+
+/**
+ * Toutes les cases du même fil : on suit la piste, coudes compris, jusqu'à un bloc, une
+ * broche, une jonction ou un bout libre. Un croisement sans point se traverse tout droit.
+ */
+export function wireRun(c: Circuit, start: string): string[] {
+  const run = new Set([start]);
+  const todo = [start];
+  while (todo.length > 0) {
+    const { x0, y0, x1, y1 } = wireEnds(todo.pop()!);
+    for (const [x, y, fromX, fromY] of [
+      [x0, y0, x1, y1],
+      [x1, y1, x0, y0],
+    ] as const) {
+      const key = vertexKey(x, y);
+      if (c.comps.has(key) || c.points.has(key) || chipAt(c, x, y)) continue;
+      const arms = armsAt(c, x, y);
+      const count = arms.filter((arm) => arm !== null).length;
+      const next =
+        count === 2
+          ? arms.find((arm) => arm !== null && !run.has(arm))
+          : count === 4
+            ? arms[SIDES.find((side) => x + DX[side] === 2 * x - fromX && y + DY[side] === 2 * y - fromY)!]
+            : null;
+      // Un bras sans piste est une broche de transistor : le fil s'arrête là.
+      if (next && c.wires.has(next) && !run.has(next)) {
+        run.add(next);
+        todo.push(next);
+      }
+    }
+  }
+  return [...run];
 }
 
 /** Clé de la piste existante la plus proche d'un point (en cases), si elle est à portée. */
@@ -111,7 +262,14 @@ export function hitAt(c: Circuit, wx: number, wy: number): Hit | null {
   const key = vertexKey(x, y);
   const reach = Math.max(Math.abs(wx - x), Math.abs(wy - y));
   const comp = c.comps.get(key);
-  if (comp && reach <= (isTransistor(comp) ? 0.5 : 0.4)) return { type: "comp", key };
+  if (comp && !comp.foot && reach <= (isTransistor(comp) ? 0.5 : 0.4)) return { type: "comp", key };
+  for (const [chipKey, chip] of c.comps) {
+    if (!chip.foot) continue;
+    const at = parseVertex(chipKey);
+    if (wx >= at.x - 0.2 && wx <= at.x + chip.foot.w + 0.2 && wy >= at.y - 0.2 && wy <= at.y + chip.foot.h + 0.2) {
+      return { type: "comp", key: chipKey };
+    }
+  }
   if (c.points.has(key) && reach <= 0.3) return { type: "point", key };
   const wire = wireAt(c, wx, wy);
   return wire === null ? null : { type: "wire", key: wire };
@@ -122,6 +280,7 @@ export function hitAt(c: Circuit, wx: number, wy: number): Hit | null {
 /** Ajoute une piste entre deux intersections voisines. Refusée si elle touche le centre d'un transistor. */
 export function addWire(c: Circuit, x0: number, y0: number, x1: number, y1: number): boolean {
   if (isTransistor(c.comps.get(vertexKey(x0, y0))) || isTransistor(c.comps.get(vertexKey(x1, y1)))) return false;
+  if (!wireAllowed(c, x0, y0, x1, y1)) return false;
   c.wires.add(edgeKey(x0, y0, x1, y1));
   return true;
 }
@@ -182,8 +341,10 @@ export function layWire(c: Circuit, x0: number, y0: number, x1: number, y1: numb
 }
 
 /** Pose un bloc. Il remplace ce qu'il recouvre. Un T sur lequel arrive une broche reste relié. */
-export function placeComp(c: Circuit, x: number, y: number, comp: Comp) {
+export function placeComp(c: Circuit, x: number, y: number, comp: Comp): boolean {
+  if (!canPlace(c, x, y, comp)) return false;
   keepingJoins(c, neighbours(x, y), () => putComp(c, x, y, comp));
+  return true;
 }
 
 /** Tourne un transistor d'un quart de tour, sur place. Un T sur lequel arrive une broche reste relié. */
@@ -196,8 +357,23 @@ export function rotateComp(c: Circuit, key: string) {
   });
 }
 
-function putComp(c: Circuit, x: number, y: number, comp: Comp) {
+/** `replace` à faux pour la relecture, qui n'efface jamais un bloc au profit d'un composant. */
+function putComp(c: Circuit, x: number, y: number, comp: Comp, replace = true) {
   const key = vertexKey(x, y);
+  // Un composant, ou ce qui arrive sur un composant (déplacement, collage), remplace ce qu'il couvre.
+  if (replace) for (const other of overlapping(c, x, y, comp)) c.comps.delete(other);
+  if (comp.foot) {
+    c.comps.set(key, { ...comp });
+    for (const wire of c.wires) {
+      const { x0, y0, x1, y1 } = wireEnds(wire);
+      if (!wireAllowed(c, x0, y0, x1, y1)) c.wires.delete(wire);
+    }
+    for (const point of c.points) {
+      const at = parseVertex(point);
+      if (chipAt(c, at.x, at.y)) c.points.delete(point);
+    }
+    return;
+  }
   if (isTransistor(comp)) {
     // Un transistor couvre son centre et ses voisins : il remplace les transistors qu'il chevaucherait.
     for (let dy = -1; dy <= 1; dy++) {
@@ -209,13 +385,16 @@ function putComp(c: Circuit, x: number, y: number, comp: Comp) {
     for (const side of SIDES) c.wires.delete(edgeKey(x, y, x + DX[side], y + DY[side]));
     c.points.delete(key);
   }
-  c.comps.set(key, { ...comp });
+  const placed = { ...comp };
+  // Une broche sans nom, ou dont le nom est déjà pris (collage), en reçoit un libre.
+  if (isPort(placed) && (!placed.name || nameTaken(c, placed.name, key))) placed.name = freeName(c, placed.kind, key);
+  c.comps.set(key, placed);
 }
 
 /** Ajoute un point de jonction. Refusé sur le centre d'un transistor. */
 export function addPoint(c: Circuit, x: number, y: number): boolean {
   const key = vertexKey(x, y);
-  if (isTransistor(c.comps.get(key))) return false;
+  if (isTransistor(c.comps.get(key)) || chipAt(c, x, y)) return false;
   c.points.add(key);
   return true;
 }
@@ -225,7 +404,7 @@ export function togglePoint(c: Circuit, x: number, y: number) {
 }
 
 export function erase(c: Circuit, hit: Hit) {
-  if (hit.type === "wire") c.wires.delete(hit.key);
+  if (hit.type === "wire") for (const key of wireRun(c, hit.key)) c.wires.delete(key);
   else if (hit.type === "comp") c.comps.delete(hit.key);
   else c.points.delete(hit.key);
 }
@@ -255,7 +434,8 @@ export function selectInZone(c: Circuit, left: number, top: number, right: numbe
   const inside = (x: number, y: number) => x >= left && x <= right && y >= top && y <= bottom;
   for (const key of c.comps.keys()) {
     const { x, y } = parseVertex(key);
-    if (inside(x, y)) sel.comps.add(key);
+    const foot = c.comps.get(key)!.foot;
+    if (inside(x, y) && (!foot || inside(x + foot.w, y + foot.h))) sel.comps.add(key);
   }
   for (const key of c.points) {
     const { x, y } = parseVertex(key);
@@ -346,7 +526,7 @@ export function insertClip(c: Circuit, clip: Clip, dx: number, dy: number): Sele
 export interface Saved {
   version: 2;
   wires: string[];
-  comps: [string, Kind, Side, boolean][];
+  comps: [string, Kind, Side, boolean, string?][];
   points: string[];
 }
 
@@ -357,7 +537,11 @@ export function serialize(c: Circuit): Saved {
     wires: [...c.wires].sort(),
     comps: [...c.comps]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([key, comp]) => [key, comp.kind, comp.dir, comp.kind === "switch" && comp.on]),
+      .map(([key, comp]) => {
+        const on = (comp.kind === "switch" || comp.kind === "input") && comp.on;
+        if (comp.kind === "chip") return [key, comp.kind, comp.dir, on, comp.ref];
+        return isPort(comp) ? [key, comp.kind, comp.dir, on, comp.name] : [key, comp.kind, comp.dir, on];
+      }),
     points: [...c.points].sort(),
   };
 }
@@ -373,7 +557,7 @@ const isVertex = (value: unknown): value is string => typeof value === "string" 
  * Tout passe par les fonctions du modèle, donc un fichier trafiqué ne peut pas
  * produire un circuit incohérent. Renvoie null si ce n'est pas un circuit.
  */
-export function parse(data: unknown): Circuit | null {
+export function parse(data: unknown, footprints: Footprints = () => null): Circuit | null {
   if (typeof data !== "object" || data === null) return null;
   const record = data as Record<string, unknown>;
   if (!Array.isArray(record.wires)) return null;
@@ -382,11 +566,22 @@ export function parse(data: unknown): Circuit | null {
   if (Array.isArray(record.comps)) {
     for (const entry of record.comps) {
       if (!Array.isArray(entry)) continue;
-      const [key, kind, dir, on] = entry as unknown[];
+      let [key, kind, dir, on, name] = entry as unknown[];
+      // Les anciens blocs « toujours 1 » et « toujours 0 » deviennent des interrupteurs.
+      if (kind === "source" || kind === "ground") [kind, on] = ["switch", kind === "source"];
       if (!isVertex(key) || !isKind(kind) || !isSide(dir)) continue;
       const { x, y } = parseVertex(key);
       // Un poussoir n'est enfoncé que le temps d'un clic : il est toujours relâché à la relecture.
-      putComp(c, x, y, { kind, dir, on: kind === "switch" && on === true });
+      const comp: Comp = { kind, dir, on: (kind === "switch" || kind === "input") && on === true };
+      if (isPort(comp) && typeof name === "string") comp.name = name.trim().slice(0, NAME_MAX);
+      if (kind === "chip") {
+        // La forme est toujours relue de la définition. La relecture n'efface rien : si le
+        // composant a grandi, ce qu'il recouvre désormais est conservé.
+        const foot = typeof name === "string" ? footprints(name) : null;
+        if (foot) c.comps.set(key, { ...comp, ref: name as string, foot });
+        continue;
+      }
+      putComp(c, x, y, comp, false);
     }
   }
   // Ancien format : uniquement des transistors, tous de type N.
@@ -402,7 +597,8 @@ export function parse(data: unknown): Circuit | null {
   for (const key of record.wires) {
     if (typeof key !== "string" || !EDGE_RE.test(key)) continue;
     const { x0, y0, x1, y1 } = wireEnds(key);
-    addWire(c, x0, y0, x1, y1);
+    // Pas addWire : une piste qu'un composant agrandi recouvre ne doit pas disparaître.
+    if (!isTransistor(c.comps.get(vertexKey(x0, y0))) && !isTransistor(c.comps.get(vertexKey(x1, y1)))) c.wires.add(key);
   }
   if (Array.isArray(record.points)) {
     for (const key of record.points) {

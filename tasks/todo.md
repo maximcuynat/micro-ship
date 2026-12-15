@@ -24,7 +24,7 @@
 - [x] Dessin, vue et outil mémorisés dans `localStorage` et restaurés au rechargement
 - [x] Barre d'outils en bas avec une icône SVG par outil
 - [x] `npm run build` passe
-- [ ] Vert pour l'état 1 : la couleur est prête, mais rien ne met une piste à 1 tant qu'il n'y a ni source ni simulation
+- [x] Vert pour l'état 1 (fait avec la simulation, étape 6)
 - [ ] Interaction vérifiée dans un navigateur
 
 ## Étape 3 : pose des pistes au clic (2026-12-11)
@@ -88,8 +88,17 @@ Plan :
 - [x] `.github/workflows/deploy.yml` : tests, construction et publication sur Pages à chaque push sur `main`
 - [x] Application de bureau Electron : `electron/main.cjs`, réglages electron-builder dans `package.json`
 - [x] `npm run app` (lancer l'application) et `npm run dist` (fabriquer le `.dmg` et le `.exe` dans `release/`)
-- [ ] Fabrication réelle du `.dmg` et du `.exe` : non vérifiée (le bac à sable bloque le cache d'Electron), à lancer en local
-- [ ] Dépôt public, tag `v0.0.1`, release : commandes à lancer par l'utilisateur
+- [x] Fabrication du `.dmg` et du `.exe` (leur lancement n'est pas vérifié)
+- [x] Dépôt public, tag `v0.0.1`, release et site en ligne
+
+## Étape 8 : blocs Input et Output, contraste (2026-12-15)
+
+But : préparer la création de composants (étape suivante, hors périmètre ici).
+
+- [x] Blocs Input (clic = bascule 0/1) et Output, chacun avec un nom unique, renommable (double clic ou Entrée)
+- [x] Source (1) et masse (0) supprimées ; les anciens dessins les relisent comme des interrupteurs à 1 ou à 0
+- [x] Texte et icônes en blanc, filets et fils plus contrastés
+- [x] Tests, construction, vérification à l'écran
 
 ## Revue
 
@@ -97,3 +106,64 @@ Plan :
 - L'interface (`src/main.ts`, `index.html`) n'est couverte par aucun test et n'a pas été vue dans un navigateur.
 - Limite connue : un court-circuit qui ne dure qu'un pas (pendant une commutation) arrête aussi la simulation.
 - Limite connue : modifier le circuit efface l'état des bascules.
+
+### Étape 8
+
+- `npm test` (37 tests) et `npm run build` passent.
+- Vu à l'écran dans Electron, avec de vrais clics : affichage, bascule d'un Input, renommage d'un Output, relecture d'une ancienne source.
+- Deuxième passe à l'écran : pose d'Inputs et d'un Output depuis la barre, noms attribués automatiquement.
+- Non essayés à l'écran : collage, annulation d'un renommage.
+- Limite : un double clic sur un Input le bascule deux fois avant d'ouvrir la saisie (brève impulsion).
+- À prévoir pour les composants : l'alimentation passe désormais par un interrupteur ou un Input ; un Input deviendra une broche, un interrupteur restera interne.
+
+## Étape 9 : transistor animé, aide à la touche H (2026-12-15)
+
+- [x] Canal en levier qui se ferme quand le transistor conduit, points qui circulent dans le sens du courant
+- [x] Aide masquée par défaut, touche H ou bouton « H Aide »
+- [x] Tests, construction, vérification à l'écran
+
+- `npm test` (40 tests) et `npm run build` passent. Vu dans Electron : inverseur animé avec l'Input à 0 puis à 1, aide ouverte puis refermée avec H.
+- Levier contrôlé sur des captures pendant la transition. Non essayé : réglage système « réduire les animations ».
+
+## Étape 10 : composants (2026-12-15)
+
+Choix de l'utilisateur : tout en une fois ; modifier un composant change tous ses blocs ; dossiers et sous-dossiers ;
+double clic sur un bloc = l'ouvrir ; on définit le circuit (dedans) et la forme (dehors).
+Alimentation : interrupteurs internes, pas de VCC/GND (déduit de « on l'ouvre et on le règle »).
+
+- [x] `model.ts` : bloc « composant » (référence + forme), rectangle à broches sur le bord ; pistes et blocs refusés dedans
+- [x] `sim.ts` : mise à plat récursive ; les inputs internes ne pilotent rien, les interrupteurs internes gardent leur état
+- [x] `project.ts` : dossiers, composants, forme, anti-récursion, enregistrement, migration de l'ancien dessin, import qui ajoute sans écraser
+- [x] Panneau arborescence à gauche : créer, renommer, supprimer (refusé si utilisé), déplacer, glisser sur le canvas
+- [x] Vue « Forme » : taille du rectangle et place des broches
+- [x] Un historique par composant ; tests, construction, vérification à l'écran
+- [x] Outil Sélection : glisser le fond déplace la vue, Maj + glisser sélectionne une zone
+- [x] Piste : arriver sur un point de connexion termine la pose ; dans le vide, c'est un coude
+
+### Revue de l'étape 10
+
+- `npm test` (53 tests) et `npm run build` passent.
+- Vu dans Electron avec de vrais clics : migration de l'ancien dessin, création et nommage, glisser sur le canvas, NOT posé qui inverse, deux pistes enchaînées sans Échap, déplacement de la vue, double clic pour ouvrir, vue Forme (largeur et broche déplacée), refus de récursion, rangement dans un dossier, rechargement.
+- Non essayés à l'écran : import et export de projet, suppression, sous-dossier, copier-coller d'un composant.
+- Limites : les créations, rangements, suppressions et changements de forme ne s'annulent pas ; déplacer une broche ne déplace pas les pistes déjà tirées ; un composant qui grandit peut recouvrir ses voisins ; un composant posé ne tourne pas.
+
+## Étape 11 : brouillon, ⌘/Ctrl S, forme à arêtes, fil entier, vitesse (2026-12-15)
+
+- [x] Démarrage sur un « Brouillon » ; ⌘/Ctrl S l'enregistre dans l'arborescence et ouvre la saisie du nom ; un nouveau brouillon prend sa place
+- [x] Vue Forme : canvas quadrillé, quatre arêtes à tirer, broches à glisser, « Forme automatique »
+- [x] Un clic sur une piste prend tout le fil (jusqu'à un bloc, une broche ou une jonction) ; supprimer ou déplacer vaut pour tout le fil
+- [x] Déplacer ou modifier ne remet plus le schéma à zéro : chaque fil resté en place garde sa valeur (les bascules aussi)
+- [x] Composants compilés une fois (pas une fois par exemplaire), pas de simulation sur tableaux d'entiers
+- [ ] Migration en classes : en attente d'un point de sauvegarde (rien n'est commité depuis la v0.0.1)
+
+Banc (800 transistors, deux niveaux de composants), avant → après :
+
+| | avant | après |
+|---|---|---|
+| construction des fils | 4,7 ms | 1,2 ms |
+| un pas de simulation | 0,075 ms | 0,012 ms |
+
+Un pas est lancé toutes les 40 ms : le calcul n'est pas ce qui limite aujourd'hui. Des classes seules ne le rendraient pas plus rapide.
+
+Vu à l'écran (Electron, vrais clics) : un clic sélectionne et supprime les 14 cases d'un fil, l'annulation les rend ; ⌘S range le brouillon et ouvre le nom ; les quatre arêtes se tirent (largeur, hauteur, coin haut-gauche qui suit) ; une broche passe sur un autre côté.
+Non essayés : import/export de projet, suppression de composant, copier-coller de composant, perte de valeurs internes d'un composant déplacé.

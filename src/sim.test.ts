@@ -11,7 +11,7 @@ import {
   type Kind,
   type Side,
 } from "./model";
-import { advance, blankValues, buildNetlist, hasError, settle, type Netlist, type Value } from "./sim";
+import { advance, blankValues, buildNetlist, flowDirections, hasError, settle, type Netlist, type Value } from "./sim";
 
 const comp = (kind: Kind, dir: Side = 0, on = false): Comp => ({ kind, dir, on });
 
@@ -29,27 +29,38 @@ describe("valeur d'un fil", () => {
     expect(edgeValue(c, 0, 0, 1, 0)).toBeNull();
   });
 
-  it("une source donne 1, une masse donne 0", () => {
+  it("un interrupteur fermé donne 1, ouvert donne 0", () => {
     const c = createCircuit();
     layWire(c, 0, 0, 3, 0);
-    placeComp(c, 0, 0, comp("source"));
+    placeComp(c, 0, 0, comp("switch", 0, true));
     layWire(c, 0, 2, 3, 2);
-    placeComp(c, 3, 2, comp("ground"));
+    placeComp(c, 3, 2, comp("switch"));
     expect(edgeValue(c, 2, 0, 3, 0)).toBe(1);
     expect(edgeValue(c, 0, 2, 1, 2)).toBe(0);
   });
 
-  it("une source et une masse sur le même fil donnent une erreur, qui disparaît une fois corrigée", () => {
+  it("un 1 et un 0 sur le même fil donnent une erreur, qui disparaît une fois corrigée", () => {
     const c = createCircuit();
     layWire(c, 0, 0, 3, 0);
-    placeComp(c, 0, 0, comp("source"));
-    placeComp(c, 3, 0, comp("ground"));
+    placeComp(c, 0, 0, comp("switch", 0, true));
+    placeComp(c, 3, 0, comp("switch"));
     const netlist = buildNetlist(c);
     expect(hasError(settle(netlist, blankValues(netlist)))).toBe(true);
     expect(edgeValue(c, 1, 0, 2, 0)).toBe("error");
 
     c.comps.delete("3,0");
     expect(edgeValue(c, 1, 0, 2, 0)).toBe(1);
+  });
+});
+
+describe("input", () => {
+  it("vaut 0, puis 1 une fois basculé", () => {
+    const c = createCircuit();
+    layWire(c, 0, 0, 3, 0);
+    placeComp(c, 0, 0, comp("input"));
+    expect(edgeValue(c, 2, 0, 3, 0)).toBe(0);
+    c.comps.get("0,0")!.on = true;
+    expect(edgeValue(c, 2, 0, 3, 0)).toBe(1);
   });
 });
 
@@ -69,7 +80,7 @@ describe("jonctions", () => {
   function cross(): Circuit {
     const c = createCircuit();
     layWire(c, -2, 0, 2, 0);
-    placeComp(c, -2, 0, comp("source"));
+    placeComp(c, -2, 0, comp("switch", 0, true));
     layWire(c, 0, -2, 0, 2);
     return c;
   }
@@ -90,7 +101,7 @@ describe("jonctions", () => {
   it("un T se relie tout seul et affiche un point", () => {
     const c = createCircuit();
     layWire(c, -2, 0, 2, 0);
-    placeComp(c, -2, 0, comp("source"));
+    placeComp(c, -2, 0, comp("switch", 0, true));
     layWire(c, 0, 0, 0, 2);
     expect(edgeValue(c, 0, 1, 0, 2)).toBe(1);
     expect(buildNetlist(c).dots).toMatchObject([{ x: 0, y: 0 }]);
@@ -99,7 +110,7 @@ describe("jonctions", () => {
   it("une piste qui se termine sur le côté libre d'un T pose un point, le T reste relié", () => {
     const c = createCircuit();
     layWire(c, -2, 0, 2, 0);
-    placeComp(c, -2, 0, comp("source"));
+    placeComp(c, -2, 0, comp("switch", 0, true));
     layWire(c, 0, 0, 0, 2);
     layWire(c, 0, -2, 0, 0);
     expect(c.points.has("0,0")).toBe(true);
@@ -112,7 +123,7 @@ describe("jonctions", () => {
     const c = createCircuit();
     placeComp(c, 0, 0, comp("nmos", 0));
     layWire(c, -2, -1, 2, -1);
-    placeComp(c, -2, -1, comp("source"));
+    placeComp(c, -2, -1, comp("switch", 0, true));
     // Trois bras en (0,-1) : la broche est reliée à la piste.
     expect(edgeValue(c, 0, 0, 0, -1)).toBe(1);
 
@@ -129,7 +140,7 @@ describe("un T déjà relié le reste quand un quatrième bras arrive", () => {
   function tee(): Circuit {
     const c = createCircuit();
     layWire(c, -2, -1, 2, -1);
-    placeComp(c, -2, -1, comp("source"));
+    placeComp(c, -2, -1, comp("switch", 0, true));
     layWire(c, 0, -1, 0, -3);
     return c;
   }
@@ -165,8 +176,8 @@ describe("arrêt sur court-circuit", () => {
   it("s'arrête, puis s'arrête de nouveau si on relance sans avoir corrigé", () => {
     const c = createCircuit();
     layWire(c, 0, 0, 4, 0);
-    placeComp(c, 0, 0, comp("source"));
-    placeComp(c, 4, 0, comp("ground"));
+    placeComp(c, 0, 0, comp("switch", 0, true));
+    placeComp(c, 4, 0, comp("switch"));
     placeComp(c, 2, 0, comp("switch"));
     const netlist = buildNetlist(c);
 
@@ -184,8 +195,8 @@ describe("arrêt sur court-circuit", () => {
   it("repart une fois le court-circuit retiré", () => {
     const c = createCircuit();
     layWire(c, 0, 0, 4, 0);
-    placeComp(c, 0, 0, comp("source"));
-    placeComp(c, 4, 0, comp("ground"));
+    placeComp(c, 0, 0, comp("switch", 0, true));
+    placeComp(c, 4, 0, comp("switch"));
     expect(advance(buildNetlist(c), [null]).halted).toBe(true);
 
     c.comps.delete("4,0");
@@ -202,8 +213,8 @@ describe("inverseur dessiné sur la grille", () => {
     const c = createCircuit();
     placeComp(c, 0, 0, comp("pmos", 3));
     placeComp(c, 0, 2, comp("nmos", 3));
-    placeComp(c, 0, -1, comp("source"));
-    placeComp(c, 0, 3, comp("ground"));
+    placeComp(c, 0, -1, comp("switch", 0, true));
+    placeComp(c, 0, 3, comp("switch"));
     layWire(c, -1, 0, -1, 2);
     layWire(c, -2, 1, -1, 1);
     placeComp(c, -2, 1, comp("switch", 0, on));
@@ -221,13 +232,14 @@ describe("moteur, sur une liste de fils écrite à la main", () => {
   const VDD = 0;
   const GND = 1;
   const power = () => [
-    { net: VDD, comp: comp("source") },
-    { net: GND, comp: comp("ground") },
+    { net: VDD, comp: comp("switch", 0, true) },
+    { net: GND, comp: comp("switch") },
   ];
   const make = (netCount: number, extra: Pick<Netlist, "drivers" | "transistors">): Netlist => ({
     netCount,
     netOfEdge: new Map(),
     netOfComp: new Map(),
+    netOfPin: new Map(),
     dots: [],
     ...extra,
   });
@@ -297,5 +309,33 @@ describe("moteur, sur une liste de fils écrite à la main", () => {
     expect(run()[q]).toBe(0); // mémorisé
     expect(values[qn]).toBe(1);
     expect(hasError(values)).toBe(false);
+  });
+});
+
+describe("sens du courant pour l'animation", () => {
+  // Deux transistors N en série entre un 1 (fil 0) et le fil 2, grilles à 1 (fil 3).
+  const chain = (level: boolean): Netlist => ({
+    netCount: 4,
+    netOfEdge: new Map(),
+    netOfComp: new Map(),
+    netOfPin: new Map(),
+    dots: [],
+    drivers: [
+      { net: 0, comp: comp("switch", 0, level) },
+      { net: 3, comp: comp("switch", 0, true) },
+    ],
+    transistors: [
+      { kind: "nmos", gate: 3, a: 0, b: 1 },
+      { kind: "nmos", gate: 3, a: 2, b: 1 },
+    ],
+  });
+  const ways = (netlist: Netlist) => flowDirections(netlist, settle(netlist, blankValues(netlist)));
+
+  it("un 1 s'éloigne de ce qui l'impose", () => expect(ways(chain(true))).toEqual([1, -1]));
+  it("un 0 y retourne", () => expect(ways(chain(false))).toEqual([-1, 1]));
+  it("rien ne circule dans un transistor bloqué", () => {
+    const netlist = chain(true);
+    netlist.drivers[1]!.comp.on = false;
+    expect(ways(netlist)).toEqual([0, 0]);
   });
 });
