@@ -169,3 +169,11 @@ Vu à l'écran (Electron, vrais clics) : un clic sélectionne et supprime les 14
 Non essayés : import/export de projet, suppression de composant, copier-coller de composant, perte de valeurs internes d'un composant déplacé.
 
 - Migration : 59 tests, `tsc` propre, deux parcours à l'écran rejoués (brouillon, ⌘S, pose, double clic, forme à arêtes, dossiers, rechargement). Débit non remesuré après la migration.
+
+## Étape 12 : interface refaite, sans icône dans les panneaux (2026-12-15)
+
+- [x] Une échelle : contrôle 32, barre 40, marge 16, texte 13/16 et 12/16, graisses 400 et 500, rayons 12 (surfaces) et 8 (contrôles)
+- [x] Arborescence sans icône : dossier en gras avec son nombre d'éléments, actions au clic droit (ouvrir, renommer, supprimer en deux temps), boutons « Nouveau » et « Dossier »
+- [x] Tout est centré sur l'axe de la barre d'outils (onglets, vue Forme et ses consignes), barres du haut à 40 de haut, colonne de gauche de la marge haute à la marge basse
+- [x] Mesuré à l'écran : hauteurs de contrôles 32 (touches 24), barre et onglets centrés en x = 600 sur 1200
+- [x] Bug trouvé et corrigé : confirmation de suppression qui plantait au second clic

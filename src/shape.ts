@@ -59,12 +59,12 @@ export function createShapeEditor(view: HTMLElement, host: { component: () => Co
     const component = host.component();
     const foot = footprint(component);
     emptyEl.hidden = foot.pins.length > 0;
-    const { width, height, left } = svg.getBoundingClientRect();
+    const { width, height } = svg.getBoundingClientRect();
     if (shown !== component.id) {
-      // Centré à droite du panneau, calé sur le quadrillage.
+      // Centré sur l'axe de la barre d'outils, calé sur le quadrillage.
       shown = component.id;
       const snap = (value: number) => Math.round(value / UNIT) * UNIT;
-      origin = { x: snap((width - left + 248 - foot.w * UNIT) / 2), y: snap((height - foot.h * UNIT) / 2) };
+      origin = { x: snap((width - foot.w * UNIT) / 2), y: snap((height - foot.h * UNIT) / 2) };
     }
     svg.replaceChildren();
 

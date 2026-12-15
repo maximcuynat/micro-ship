@@ -1340,6 +1340,7 @@ const tree = createTree(document.querySelector<HTMLElement>("#tree")!, {
     draw();
   },
   drop: dropComponent,
+  save: saveCircuit,
   flash,
 });
 const shapeEditor = createShapeEditor(shapeView, {

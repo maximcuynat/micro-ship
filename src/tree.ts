@@ -1,11 +1,8 @@
 // Panneau de gauche : l'arborescence des dossiers et des composants.
+// Sans icône : un dossier est en gras avec le nombre de ses éléments, les actions sont dans
+// un menu au clic droit.
 
-import { ICONS } from "./icons";
-import {
-  type Item,
-  ITEM_NAME_MAX,
-  Project,
-} from "./project";
+import { ITEM_NAME_MAX, type Item, type Project } from "./project";
 
 export interface TreeHost {
   project: () => Project;
@@ -16,6 +13,8 @@ export interface TreeHost {
   /** Un composant est tiré au-dessus de la page, ou le geste est fini (null). */
   dragging: (at: { id: string; x: number; y: number } | null) => void;
   drop: (id: string, x: number, y: number) => void;
+  /** ⌘/Ctrl S, depuis le menu du brouillon. */
+  save: () => void;
   flash: (message: string) => void;
 }
 
@@ -26,30 +25,20 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
   const ghost = document.querySelector<HTMLElement>("#ghost")!;
   const collapsed = new Set<string>();
   let renaming: string | null = null;
-  let confirming: string | null = null;
+  let menu: HTMLElement | null = null;
+
+  const isDraft = (item: Item) => item.type === "component" && item.draft === true;
 
   const sorted = (parent: string | null) =>
     host
       .project()
-      .items.filter((item) => item.parent === parent && !(item.type === "component" && item.draft))
+      .items.filter((item) => item.parent === parent && !isDraft(item))
       .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "folder" ? -1 : 1));
 
-  function button(icon: string, title: string, action: () => void) {
-    const element = document.createElement("button");
-    element.innerHTML = icon;
-    element.title = title;
-    element.setAttribute("aria-label", title);
-    if (!icon.startsWith("<svg")) element.textContent = icon;
-    element.addEventListener("click", (event) => {
-      event.stopPropagation();
-      action();
-    });
-    return element;
-  }
-
   function create(type: Item["type"], parent: string | null) {
+    const project = host.project();
     if (parent) collapsed.delete(parent);
-    const item = type === "folder" ? host.project().addFolder(parent) : host.project().addComponent(parent);
+    const item = type === "folder" ? project.addFolder(parent) : project.addComponent(parent);
     host.changed();
     if (type === "component") host.open(item.id);
     renaming = item.id;
@@ -57,18 +46,86 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
   }
 
   function remove(item: Item) {
-    // Deux clics : rien de ce qu'on supprime ici ne peut être annulé.
-    if (confirming !== item.id) {
-      confirming = item.id;
-      render();
-      return;
-    }
-    confirming = null;
     const refusal = host.project().removeItem(item.id);
     if (refusal) host.flash(refusal);
     else host.changed();
     render();
   }
+
+  // ---------- Menu au clic droit ----------
+
+  function closeMenu() {
+    menu?.remove();
+    menu = null;
+  }
+
+  type Entry = { label: string; run: (button: HTMLButtonElement) => void; keepOpen?: boolean };
+
+  function openMenu(x: number, y: number, entries: Entry[]) {
+    closeMenu();
+    menu = document.createElement("div");
+    menu.id = "menu";
+    for (const entry of entries) {
+      const button = document.createElement("button");
+      button.className = "control";
+      button.textContent = entry.label;
+      button.addEventListener("click", () => {
+        if (!entry.keepOpen) closeMenu();
+        entry.run(button);
+      });
+      menu.append(button);
+    }
+    document.body.append(menu);
+    // Le menu reste dans la fenêtre.
+    const { width, height } = menu.getBoundingClientRect();
+    menu.style.left = `${Math.min(x, window.innerWidth - width - 16)}px`;
+    menu.style.top = `${Math.min(y, window.innerHeight - height - 16)}px`;
+  }
+
+  function itemMenu(event: MouseEvent, item: Item) {
+    event.preventDefault();
+    const entries: Entry[] = [];
+    if (isDraft(item)) entries.push({ label: "Enregistrer (⌘/Ctrl S)", run: host.save });
+    else {
+      if (item.type === "component") entries.push({ label: "Ouvrir", run: () => host.open(item.id) });
+      if (item.type === "folder") {
+        entries.push(
+          { label: "Nouveau composant ici", run: () => create("component", item.id) },
+          { label: "Nouveau dossier ici", run: () => create("folder", item.id) },
+        );
+      }
+      entries.push({
+        label: "Renommer",
+        run: () => {
+          renaming = item.id;
+          render();
+        },
+      });
+      // Rien de ce qu'on supprime ici ne s'annule : la suppression se confirme.
+      entries.push({
+        label: "Supprimer",
+        keepOpen: true,
+        run(button) {
+          if (button.textContent === "Supprimer") button.textContent = "Confirmer la suppression";
+          else {
+            closeMenu();
+            remove(item);
+          }
+        },
+      });
+    }
+    openMenu(event.clientX, event.clientY, entries);
+  }
+
+  window.addEventListener("pointerdown", (event) => {
+    if (menu && !menu.contains(event.target as Node)) closeMenu();
+  });
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeMenu();
+  });
+  window.addEventListener("blur", closeMenu);
+
+  // ---------- Lignes ----------
 
   function nameField(item: Item) {
     const input = document.createElement("input");
@@ -98,15 +155,10 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
 
   function row(item: Item, depth: number) {
     const element = document.createElement("div");
-    element.className = "row";
+    element.className = `row control ${item.type}${isDraft(item) ? " draft" : ""}`;
     element.dataset.id = item.id;
     element.style.paddingLeft = `${8 + depth * 16}px`;
     if (item.id === host.current()) element.setAttribute("aria-current", "true");
-
-    const mark = document.createElement("span");
-    mark.className = "mark";
-    mark.innerHTML = item.type === "folder" ? (collapsed.has(item.id) ? ICONS.closed : ICONS.open) : ICONS.component;
-    element.append(mark);
 
     if (renaming === item.id) element.append(nameField(item));
     else {
@@ -115,30 +167,14 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
       name.textContent = item.name;
       element.append(name);
     }
-
-    const actions = document.createElement("span");
-    actions.className = "actions";
     if (item.type === "folder") {
-      actions.append(
-        button(ICONS.add, "Nouveau composant dans ce dossier", () => create("component", item.id)),
-        button(ICONS.folder, "Nouveau sous-dossier", () => create("folder", item.id)),
-      );
+      const count = document.createElement("span");
+      count.className = "count";
+      count.textContent = String(host.project().items.filter((other) => other.parent === item.id).length);
+      element.append(count);
     }
-    actions.append(
-      button(ICONS.rename, "Renommer", () => {
-        renaming = item.id;
-        render();
-      }),
-      button(confirming === item.id ? "Sûr ?" : ICONS.remove, "Supprimer", () => remove(item)),
-    );
-    // Le brouillon ne se renomme, ne se range et ne se supprime pas : on l'enregistre.
-    if (item.type === "component" && item.draft) {
-      actions.replaceChildren();
-      element.title = "⌘/Ctrl S pour l'enregistrer";
-      element.classList.add("draft");
-    }
-    element.append(actions);
     element.addEventListener("pointerdown", (event) => press(event, item));
+    element.addEventListener("contextmenu", (event) => itemMenu(event, item));
     return element;
   }
 
@@ -150,7 +186,7 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
         if (item.type === "folder" && !collapsed.has(item.id)) walk(item.id, depth + 1);
       }
     };
-    const draft = host.project().items.find((item) => item.type === "component" && item.draft);
+    const draft = host.project().items.find(isDraft);
     if (draft) rows.push(row(draft, 0));
     walk(null, 0);
     list.replaceChildren(...rows);
@@ -158,11 +194,11 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
 
   /** Un clic ouvre ; un glisser range dans un dossier ou pose sur le canvas. */
   function press(event: PointerEvent, item: Item) {
-    if (event.button !== 0 || (event.target as Element).closest("button, input")) return;
+    if (event.button !== 0 || (event.target as Element).closest("input")) return;
     event.preventDefault();
     const start = { x: event.clientX, y: event.clientY };
     let dragging = false;
-    const fixed = item.type === "component" && item.draft;
+    const fixed = isDraft(item);
     const move = (e: PointerEvent) => {
       if (fixed) return;
       if (!dragging && Math.hypot(e.clientX - start.x, e.clientY - start.y) < DRAG_START) return;
@@ -183,7 +219,6 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
     const up = (e: PointerEvent) => {
       stop();
       if (!dragging) {
-        confirming = null;
         if (item.type === "component") host.open(item.id);
         else if (!collapsed.delete(item.id)) collapsed.add(item.id);
         render();
@@ -209,6 +244,14 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
 
   panel.querySelector("#new-component")!.addEventListener("click", () => create("component", null));
   panel.querySelector("#new-folder")!.addEventListener("click", () => create("folder", null));
+  list.addEventListener("contextmenu", (event) => {
+    if (event.target !== list) return;
+    event.preventDefault();
+    openMenu(event.clientX, event.clientY, [
+      { label: "Nouveau composant", run: () => create("component", null) },
+      { label: "Nouveau dossier", run: () => create("folder", null) },
+    ]);
+  });
 
   return {
     render,
