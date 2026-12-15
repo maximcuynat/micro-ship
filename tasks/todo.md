@@ -154,7 +154,7 @@ Alimentation : interrupteurs internes, pas de VCC/GND (déduit de « on l'ouvre 
 - [x] Un clic sur une piste prend tout le fil (jusqu'à un bloc, une broche ou une jonction) ; supprimer ou déplacer vaut pour tout le fil
 - [x] Déplacer ou modifier ne remet plus le schéma à zéro : chaque fil resté en place garde sa valeur (les bascules aussi)
 - [x] Composants compilés une fois (pas une fois par exemplaire), pas de simulation sur tableaux d'entiers
-- [ ] Migration en classes : en attente d'un point de sauvegarde (rien n'est commité depuis la v0.0.1)
+- [x] Migration en classes (après le commit 7f811d3) : `Circuit` (modèle), `Netlist` et `Simulation` (simulation), `Project` (arborescence). Formats de fichier inchangés, testé avec un fichier écrit avant la migration. `Component` et `footprint` restent des données et des fonctions libres.
 
 Banc (800 transistors, deux niveaux de composants), avant → après :
 
@@ -167,3 +167,5 @@ Un pas est lancé toutes les 40 ms : le calcul n'est pas ce qui limite aujourd'h
 
 Vu à l'écran (Electron, vrais clics) : un clic sélectionne et supprime les 14 cases d'un fil, l'annulation les rend ; ⌘S range le brouillon et ouvre le nom ; les quatre arêtes se tirent (largeur, hauteur, coin haut-gauche qui suit) ; une broche passe sur un autre côté.
 Non essayés : import/export de projet, suppression de composant, copier-coller de composant, perte de valeurs internes d'un composant déplacé.
+
+- Migration : 59 tests, `tsc` propre, deux parcours à l'écran rejoués (brouillon, ⌘S, pose, double clic, forme à arêtes, dossiers, rechargement). Débit non remesuré après la migration.

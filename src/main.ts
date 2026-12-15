@@ -2,71 +2,41 @@
 // Les règles du circuit sont dans model.ts, la simulation dans sim.ts.
 
 import {
-  armsAt,
-  canPlace,
-  cloneCircuit,
-  createCircuit,
+  Circuit,
+  type Clip,
+  type Comp,
   DX,
   DY,
   edgeKey,
   emptySelection,
-  erase,
-  extract,
-  hitAt,
-  insertClip,
-  isConnection,
+  type Footprint,
+  type Hit,
   isPort,
   isTransistor,
-  layWire,
+  type Kind,
   NAME_MAX,
-  parse,
   parseVertex,
   pinPosition,
   pinSides,
-  placeComp,
   quarterTurn,
-  removeSelection,
-  renamePort,
-  rotateComp,
-  replaceCircuit,
-  selectInZone,
+  type Selection,
   selectionAdd,
   selectionHas,
   selectionSize,
-  serialize,
+  type Side,
   SIDES,
-  togglePoint,
   TOOL_KINDS,
   vertexKey,
   wireEnds,
-  wireRun,
-  type Circuit,
-  type Clip,
-  type Comp,
-  type Footprint,
-  type Hit,
-  type Kind,
-  type Selection,
-  type Side,
 } from "./model";
 import {
-  canContain,
-  circuitOf,
-  componentById,
-  components,
-  draftOf,
   footprint,
-  footprintsFor,
-  importData,
-  parseProject,
+  Project,
   renamePin,
-  saveDraft,
-  serializeProject,
-  type Project,
 } from "./project";
 import { createShapeEditor } from "./shape";
 import { createTree } from "./tree";
-import { advance, blankValues, buildNetlist, carryValues, conducts, flowDirections, type Netlist, type Value } from "./sim";
+import { conducts, Simulation, type Value } from "./sim";
 
 type Tool = "select" | "wire" | "point" | Exclude<Kind, "chip">;
 const TOOLS: readonly Tool[] = ["select", "wire", "point", ...TOOL_KINDS];
@@ -101,18 +71,15 @@ const HISTORY_LIMIT = 200;
 // ---------- État ----------
 
 /** Le circuit du composant ouvert. */
-const circuit: Circuit = createCircuit();
-let project: Project = { items: [] };
+const circuit: Circuit = new Circuit();
+let project = new Project();
 let openId = "";
 let view: "circuit" | "shape" = "circuit";
 /** Position de la vue dans chaque composant. */
 let views: Record<string, { x: number; y: number; scale: number }> = {};
 /** Composant tiré depuis l'arborescence, au-dessus du canvas. */
 let incoming: { id: string; wx: number; wy: number } | null = null;
-let netlist: Netlist = buildNetlist(circuit);
-let values: Value[] = [];
-/** Un court-circuit arrête la simulation jusqu'à la prochaine modification. */
-let halted = false;
+const sim = new Simulation();
 
 let tool: Tool = "wire";
 let nextDir: Side = 0;
@@ -162,10 +129,10 @@ const toolButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-tool
 // ---------- Simulation ----------
 
 function updateStatus() {
-  statusEl.textContent = halted
+  statusEl.textContent = sim.halted
     ? "Court-circuit : simulation arrêtée. Corrige le fil en rouge pour la relancer."
     : notice;
-  statusEl.dataset.error = String(halted);
+  statusEl.dataset.error = String(sim.halted);
 }
 
 function flash(message: string) {
@@ -182,23 +149,20 @@ function flash(message: string) {
 const children = new Map<string, Circuit>();
 function resolve(ref: string): Circuit {
   let child = children.get(ref);
-  if (!child) children.set(ref, (child = circuitOf(project, ref)));
+  if (!child) children.set(ref, (child = project.circuitOf(ref)));
   return child;
 }
 
 /** Le circuit a changé : on recalcule les fils. Ce qui n'a pas bougé garde sa valeur. */
 function rebuild(keep = true) {
-  const before = netlist;
-  netlist = buildNetlist(circuit, resolve);
-  values = keep ? carryValues(before, values, netlist) : blankValues(netlist);
-  halted = false;
+  sim.rebuild(circuit, resolve, keep);
   updateStatus();
 }
 
 /** Recopie le circuit ouvert dans sa définition, d'où le lisent les composants qui le posent. */
 function sync() {
-  const component = componentById(project, openId);
-  if (component) component.circuit = serialize(circuit);
+  const component = project.componentById(openId);
+  if (component) component.circuit = circuit.serialize();
 }
 
 /** À appeler après toute modification du circuit. */
@@ -209,18 +173,13 @@ function touch() {
 }
 
 function tick() {
-  if (halted) return;
-  const result = advance(netlist, values);
-  // Les valeurs ne sont remplacées que si elles changent : le sens du courant en dépend.
-  if (result.changed || result.halted) values = result.values;
-  if (result.halted) {
-    halted = true;
-    updateStatus();
-  }
-  if (result.changed || result.halted) draw();
+  const wasHalted = sim.halted;
+  const redraw = sim.tick();
+  if (sim.halted !== wasHalted) updateStatus();
+  if (redraw) draw();
 }
 
-const edgeValue = (key: string): Value => values[netlist.netOfEdge.get(key) ?? -1] ?? null;
+const edgeValue = (key: string): Value => sim.edge(key);
 
 // ---------- Mémoire du navigateur ----------
 
@@ -230,7 +189,7 @@ function saveNow() {
   window.clearTimeout(saveTimer);
   sync();
   views[openId] = { ...cam, scale };
-  const data = { project: serializeProject(project), open: openId, views, tool, nextDir };
+  const data = { project: project.serialize(), open: openId, views, tool, nextDir };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   } catch {
@@ -256,7 +215,7 @@ function readJson(key: string): Record<string, unknown> | null {
 
 function load() {
   const stored = readJson(STORAGE_KEY);
-  const saved = stored && parseProject(stored.project);
+  const saved = stored && Project.parse(stored.project);
   // Un projet illisible est mis de côté avant d'être remplacé.
   if (stored && !saved) localStorage.setItem(`${STORAGE_KEY}:illisible`, JSON.stringify(stored));
   const data = stored ?? readJson(LEGACY_KEY) ?? {};
@@ -264,20 +223,20 @@ function load() {
   if (saved) {
     project = saved;
     views = typeof data.views === "object" && data.views !== null ? (data.views as typeof views) : {};
-    openId = componentById(project, String(data.open))?.id ?? draftOf(project).id;
-    draftOf(project);
+    openId = project.componentById(String(data.open))?.id ?? project.draftOf().id;
+    project.draftOf();
   } else {
     // Premier lancement du projet : l'ancien dessin devient le brouillon.
     // Les premières versions rangeaient le circuit à la racine, sans la clé "circuit".
-    const old = parse(data.circuit ?? data) ?? createCircuit();
-    const draft = draftOf(project);
-    draft.circuit = serialize(old);
+    const old = Circuit.parse(data.circuit ?? data) ?? new Circuit();
+    const draft = project.draftOf();
+    draft.circuit = old.serialize();
     openId = draft.id;
     const oldCam = data.cam as { x?: number; y?: number } | undefined;
     if (oldCam) views[openId] = { x: oldCam.x!, y: oldCam.y!, scale: data.scale as number };
   }
   restoreView();
-  replaceCircuit(circuit, circuitOf(project, openId));
+  circuit.replaceWith(project.circuitOf(openId));
 
   if (isTool(data.tool)) tool = data.tool;
   else if (data.tool === "transistor") tool = "nmos";
@@ -297,7 +256,7 @@ function restoreView() {
 // ---------- Historique (annuler, rétablir), un par composant ----------
 
 const histories = new Map<string, { steps: string[]; index: number }>();
-const snapshot = () => JSON.stringify(serialize(circuit));
+const snapshot = () => JSON.stringify(circuit.serialize());
 
 function historyOf(id: string) {
   let history = histories.get(id);
@@ -320,10 +279,10 @@ function travel(delta: -1 | 1) {
   const history = historyOf(openId);
   const target = history.steps[history.index + delta];
   if (target === undefined) return;
-  const restored = parse(JSON.parse(target), footprintsFor(project, openId));
+  const restored = Circuit.parse(JSON.parse(target), project.footprintsFor(openId));
   if (!restored) return;
   history.index += delta;
-  replaceCircuit(circuit, restored);
+  circuit.replaceWith(restored);
   selection = emptySelection();
   anchor = null;
   touch();
@@ -333,14 +292,14 @@ function travel(delta: -1 | 1) {
 // ---------- Composants ----------
 
 function openComponent(id: string) {
-  if (!componentById(project, id)) return;
+  if (!project.componentById(id)) return;
   if (id !== openId) {
     endRename(true);
     sync();
-    if (componentById(project, openId)) views[openId] = { ...cam, scale };
+    if (project.componentById(openId)) views[openId] = { ...cam, scale };
     openId = id;
     children.clear();
-    replaceCircuit(circuit, circuitOf(project, id));
+    circuit.replaceWith(project.circuitOf(id));
     restoreView();
     selection = emptySelection();
     anchor = null;
@@ -357,7 +316,7 @@ function showView(next: typeof view) {
   endRename(true);
   shapeView.hidden = view !== "shape";
   for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.dataset.view === view));
-  titleEl.textContent = componentById(project, openId)?.name ?? "";
+  titleEl.textContent = project.componentById(openId)?.name ?? "";
   if (view === "shape") {
     sync();
     shapeEditor.render();
@@ -369,10 +328,10 @@ function showView(next: typeof view) {
 /** L'arborescence a changé : noms, rangement, création ou suppression. */
 function projectChanged() {
   children.clear();
-  if (!componentById(project, openId)) openComponent(components(project)[0]!.id);
-  titleEl.textContent = componentById(project, openId)?.name ?? "";
+  if (!project.componentById(openId)) openComponent(project.components()[0]!.id);
+  titleEl.textContent = project.componentById(openId)?.name ?? "";
   // Un composant renommé doit changer de nom sur les blocs déjà affichés.
-  const footprints = footprintsFor(project, openId);
+  const footprints = project.footprintsFor(openId);
   for (const comp of circuit.comps.values()) if (comp.ref) comp.foot = footprints(comp.ref) ?? comp.foot;
   save();
   draw();
@@ -380,12 +339,12 @@ function projectChanged() {
 
 /** Où poserait-on le composant tiré : sa forme et son coin haut-gauche, centrés sur le curseur. */
 function placement(id: string, wx: number, wy: number) {
-  const component = componentById(project, id)!;
+  const component = project.componentById(id)!;
   const foot = footprint(component);
   const x = Math.round(wx - foot.w / 2);
   const y = Math.round(wy - foot.h / 2);
   const comp: Comp = { kind: "chip", dir: 0, on: false, ref: id, foot };
-  return { x, y, comp, allowed: canContain(project, openId, id) && canPlace(circuit, x, y, comp) };
+  return { x, y, comp, allowed: project.canContain(openId, id) && circuit.canPlace(x, y, comp) };
 }
 
 function overCanvas(clientX: number, clientY: number) {
@@ -396,12 +355,12 @@ function overCanvas(clientX: number, clientY: number) {
 function dropComponent(id: string, clientX: number, clientY: number) {
   const at = overCanvas(clientX, clientY);
   if (!at) return;
-  if (!canContain(project, openId, id)) {
+  if (!project.canContain(openId, id)) {
     flash("Un composant ne peut pas se contenir lui-même.");
     return;
   }
   const { x, y, comp } = placement(id, at.wx, at.wy);
-  if (!placeComp(circuit, x, y, comp)) {
+  if (!circuit.placeComp(x, y, comp)) {
     flash("Pas assez de place ici.");
     return;
   }
@@ -417,12 +376,12 @@ function dropComponent(id: string, clientX: number, clientY: number) {
 function saveCircuit() {
   endRename(true);
   sync();
-  const saved = saveDraft(project, openId);
+  const saved = project.saveDraft(openId);
   if (!saved) {
     flash("Déjà enregistré : chaque changement est gardé automatiquement.");
     return;
   }
-  draftOf(project);
+  project.draftOf();
   titleEl.textContent = saved.name;
   tree.rename(saved.id);
   saveNow();
@@ -432,7 +391,7 @@ function saveCircuit() {
 
 function exportFile() {
   sync();
-  const blob = new Blob([JSON.stringify(serializeProject(project), null, 2)], { type: "application/json" });
+  const blob = new Blob([JSON.stringify(project.serialize(), null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -449,7 +408,7 @@ fileInput.addEventListener("change", async () => {
   sync();
   let added = null;
   try {
-    added = importData(project, JSON.parse(await file.text()));
+    added = project.importData(JSON.parse(await file.text()));
   } catch {
     // JSON invalide : traité comme un fichier illisible ci-dessous.
   }
@@ -480,13 +439,13 @@ let flowsOf: { values: Value[]; halted: boolean } | null = null;
 
 function readFlows() {
   // Le dessin tourne à chaque image pendant l'animation : on ne recalcule qu'au changement.
-  if (flowsOf?.values === values && flowsOf.halted === halted) return;
-  flowsOf = { values, halted };
-  const ways = flowDirections(netlist, values);
+  if (flowsOf?.values === sim.values && flowsOf.halted === sim.halted) return;
+  flowsOf = { values: sim.values, halted: sim.halted };
+  const ways = sim.netlist.flows(sim.values);
   flows = new Map(
-    netlist.transistors.map(({ key, kind, gate }, i) => [
+    sim.netlist.transistors.map(({ key, kind, gate }, i) => [
       key!,
-      { conducting: conducts(kind, values[gate] ?? null), way: halted ? 0 : ways[i]! },
+      { conducting: conducts(kind, sim.value(gate)), way: sim.halted ? 0 : ways[i]! },
     ]),
   );
 }
@@ -634,10 +593,10 @@ function drawChip(x: number, y: number, foot: Footprint, placed: boolean) {
   }
   for (const pin of foot.pins) {
     const at = pinPosition(x, y, foot, pin);
-    const net = placed ? netlist.netOfPin.get(`${vertexKey(x, y)}:${pin.name}`) : undefined;
+    const value = placed ? sim.pin(`${vertexKey(x, y)}:${pin.name}`) : null;
     const px = toScreenX(at.x);
     const py = toScreenY(at.y);
-    disc(px, py, Math.max(2.5, s * 0.13), valueColor(values[net ?? -1] ?? null));
+    disc(px, py, Math.max(2.5, s * 0.13), valueColor(value));
     if (!text) continue;
     ctx.fillStyle = COLOR.moduleInk;
     ctx.textAlign = pin.side === 3 ? "left" : pin.side === 1 ? "right" : "center";
@@ -681,9 +640,9 @@ function drawComp(x: number, y: number, comp: Comp, placed: boolean) {
   // Ronds de connexion : un par côté, sur le bord, là où une piste peut partir.
   // Dès qu'un côté est relié, seuls les côtés reliés gardent leur rond.
   // Ils prennent la couleur du fil du bloc.
-  const arms = placed ? armsAt(circuit, x, y) : [];
+  const arms = placed ? circuit.armsAt(x, y) : [];
   const linked = arms.some((arm) => arm !== null);
-  const wire = placed ? (values[netlist.netOfComp.get(vertexKey(x, y)) ?? -1] ?? null) : null;
+  const wire = placed ? sim.comp(vertexKey(x, y)) : null;
   const half = portReach(comp);
   const drawPorts = () => {
     for (const side of SIDES) {
@@ -712,7 +671,7 @@ function drawComp(x: number, y: number, comp: Comp, placed: boolean) {
 
   if (comp.kind === "output") {
     // Sortie : un voyant à la couleur de son fil (null, 0, 1 ou erreur).
-    const value = placed ? (values[netlist.netOfComp.get(vertexKey(x, y)) ?? -1] ?? null) : null;
+    const value = placed ? sim.comp(vertexKey(x, y)) : null;
     disc(cx, cy, s * 0.38, valueColor(value));
     ctx.strokeStyle = COLOR.moduleInk;
     ctx.lineWidth = Math.max(1, s * 0.05);
@@ -817,9 +776,9 @@ function draw() {
   }
 
   // Jonctions : les T et les points posés.
-  for (const dot of netlist.dots) {
+  for (const dot of sim.netlist.dots) {
     if (visible(dot.x, dot.y)) {
-      disc(toScreenX(dot.x), toScreenY(dot.y), Math.max(3, scale * 0.17), valueColor(values[dot.net] ?? null));
+      disc(toScreenX(dot.x), toScreenY(dot.y), Math.max(3, scale * 0.17), valueColor(sim.value(dot.net)));
     }
   }
 
@@ -931,7 +890,7 @@ function updateCursor() {
         ? "grab"
         : tool !== "select" || stroke?.kind === "marquee"
           ? "crosshair"
-          : stroke?.kind === "move" || (hover && hitAt(circuit, hover.wx, hover.wy))
+          : stroke?.kind === "move" || (hover && circuit.hitAt(hover.wx, hover.wy))
             ? "pointer"
             : "grab";
 }
@@ -955,22 +914,22 @@ function nextWaypoint(from: { x: number; y: number }, wx: number, wy: number) {
 
 /** Efface ce qui se trouve sous un point. Renvoie vrai si quelque chose a été effacé. */
 function eraseAt(wx: number, wy: number): boolean {
-  const hit = hitAt(circuit, wx, wy);
-  if (hit) erase(circuit, hit);
+  const hit = circuit.hitAt(wx, wy);
+  if (hit) circuit.erase(hit);
   return hit !== null;
 }
 
 /** Enfonce ou relâche un poussoir. Ce n'est jamais une étape d'historique. */
 function pressButton(comp: Comp, down: boolean) {
   comp.on = down;
-  halted = false;
+  sim.release();
   updateStatus();
 }
 
 function toggleSwitch(comp: Comp) {
   comp.on = !comp.on;
   // Basculer relance une simulation arrêtée, sans effacer l'état des bascules.
-  halted = false;
+  sim.release();
   updateStatus();
   // Une bascule d'interrupteur n'est pas une étape d'historique : elle rejoint l'étape courante.
   const history = historyOf(openId);
@@ -981,13 +940,13 @@ function toggleSwitch(comp: Comp) {
 
 function copySelection(): boolean {
   if (selectionSize(selection) === 0) return false;
-  clipboard = extract(circuit, selection);
+  clipboard = circuit.extract(selection);
   return true;
 }
 
 function deleteSelection() {
   if (selectionSize(selection) === 0) return;
-  removeSelection(circuit, selection);
+  circuit.removeSelection(selection);
   selection = emptySelection();
   touch();
   commit();
@@ -999,14 +958,14 @@ function paste() {
   const wx = hover ? hover.wx : cam.x + canvas.clientWidth / scale / 2;
   const wy = hover ? hover.wy : cam.y + canvas.clientHeight / scale / 2;
   // Les composants copiés reprennent leur forme actuelle ; ceux qui ne peuvent pas entrer ici restent dehors.
-  const footprints = footprintsFor(project, openId);
+  const footprints = project.footprintsFor(openId);
   const comps = clipboard.comps.flatMap(([key, comp]): Clip["comps"] => {
     if (comp.kind !== "chip") return [[key, comp]];
     const foot = footprints(comp.ref ?? "");
     return foot ? [[key, { ...comp, foot }]] : [];
   });
   if (comps.length < clipboard.comps.length) flash("Un composant ne peut pas se contenir lui-même.");
-  const pasted = insertClip(circuit, { ...clipboard, comps }, Math.round(wx) - clipboard.x, Math.round(wy) - clipboard.y);
+  const pasted = circuit.insertClip({ ...clipboard, comps }, Math.round(wx) - clipboard.x, Math.round(wy) - clipboard.y);
   selectTool("select", true);
   selection = pasted;
   touch();
@@ -1019,10 +978,10 @@ function rotate() {
   const hoveredKey = hover ? vertexKey(Math.round(hover.wx), Math.round(hover.wy)) : "";
   const hovered = circuit.comps.get(hoveredKey);
   if (selected.length > 0) {
-    for (const key of selected) rotateComp(circuit, key);
+    for (const key of selected) circuit.rotateComp(key);
   } else if (hovered && isTransistor(hovered)) {
     // Sinon, le transistor sous le curseur ; le prochain posé prendra la même orientation.
-    rotateComp(circuit, hoveredKey);
+    circuit.rotateComp(hoveredKey);
     nextDir = hovered.dir;
   } else {
     nextDir = quarterTurn(nextDir);
@@ -1060,8 +1019,8 @@ function endRename(keep: boolean) {
   const old = circuit.comps.get(key)?.name;
   if (keep && name !== old) {
     // Renommer ne change pas les fils : la simulation continue, sans perdre l'état des bascules.
-    if (renamePort(circuit, key, name)) {
-      const component = componentById(project, openId);
+    if (circuit.renamePort(key, name)) {
+      const component = project.componentById(openId);
       if (component && old) renamePin(component, old, name);
       sync();
       save();
@@ -1082,7 +1041,7 @@ nameInput.addEventListener("blur", () => endRename(true));
 canvas.addEventListener("dblclick", (event) => {
   if (tool !== "select") return;
   const rect = canvas.getBoundingClientRect();
-  const hit = hitAt(circuit, cam.x + (event.clientX - rect.left) / scale, cam.y + (event.clientY - rect.top) / scale);
+  const hit = circuit.hitAt(cam.x + (event.clientX - rect.left) / scale, cam.y + (event.clientY - rect.top) / scale);
   if (hit?.type !== "comp") return;
   const ref = circuit.comps.get(hit.key)?.ref;
   if (ref) openComponent(ref);
@@ -1123,19 +1082,19 @@ canvas.addEventListener("pointerdown", (event) => {
   } else if (!left) {
     return;
   } else if (tool === "select") {
-    const hit = hitAt(circuit, wx, wy);
+    const hit = circuit.hitAt(wx, wy);
     if (hit) {
       // Sur un élément : on le sélectionne s'il ne l'est pas, et le glisser déplace la sélection.
       if (!selectionHas(selection, hit)) {
         selection = emptySelection();
-        if (hit.type === "wire") for (const key of wireRun(circuit, hit.key)) selection.wires.add(key);
+        if (hit.type === "wire") for (const key of circuit.wireRun(hit.key)) selection.wires.add(key);
         else selectionAdd(selection, hit);
       }
       stroke = {
         kind: "move",
-        base: cloneCircuit(circuit),
+        base: circuit.clone(),
         origin: selection,
-        clip: extract(circuit, selection),
+        clip: circuit.extract(selection),
         vx,
         vy,
         dx: 0,
@@ -1159,8 +1118,8 @@ canvas.addEventListener("pointerdown", (event) => {
       // Arrivée sur un point de connexion : la pose est finie, le prochain clic choisit un
       // nouveau départ. Dans le vide, c'est un coude et la pose repart de là.
       const next = nextWaypoint(anchor, wx, wy);
-      const arrived = isConnection(circuit, next.x, next.y);
-      layWire(circuit, anchor.x, anchor.y, next.x, next.y);
+      const arrived = circuit.isConnection(next.x, next.y);
+      circuit.layWire(anchor.x, anchor.y, next.x, next.y);
       anchor = arrived ? null : next;
       touch();
     } else {
@@ -1168,11 +1127,11 @@ canvas.addEventListener("pointerdown", (event) => {
     }
   } else if (tool === "point") {
     stroke = { kind: "none" };
-    togglePoint(circuit, vx, vy);
+    circuit.togglePoint(vx, vy);
     touch();
   } else {
     stroke = { kind: "none" };
-    placeComp(circuit, vx, vy, { kind: tool, dir: nextDir, on: false });
+    circuit.placeComp(vx, vy, { kind: tool, dir: nextDir, on: false });
     touch();
   }
   event.preventDefault();
@@ -1204,9 +1163,9 @@ canvas.addEventListener("pointermove", (event) => {
       stroke.dx = dx;
       stroke.dy = dy;
       stroke.moved = true;
-      replaceCircuit(circuit, stroke.base);
-      removeSelection(circuit, stroke.origin);
-      selection = insertClip(circuit, stroke.clip, dx, dy);
+      circuit.replaceWith(stroke.base);
+      circuit.removeSelection(stroke.origin);
+      selection = circuit.insertClip(stroke.clip, dx, dy);
       rebuild();
     }
   } else if (stroke?.kind === "erase") {
@@ -1227,8 +1186,7 @@ canvas.addEventListener("pointermove", (event) => {
 
 function endStroke() {
   if (stroke?.kind === "marquee") {
-    selection = selectInZone(
-      circuit,
+    selection = circuit.selectInZone(
       Math.min(stroke.x0, stroke.wx),
       Math.min(stroke.y0, stroke.wy),
       Math.max(stroke.x0, stroke.wx),
@@ -1306,7 +1264,7 @@ window.addEventListener("keydown", (event) => {
     else if (key === "a") {
       // Tout sélectionner, en passant à l'outil Sélection.
       selectTool("select");
-      selection = selectInZone(circuit, -Infinity, -Infinity, Infinity, Infinity);
+      selection = circuit.selectInZone(-Infinity, -Infinity, Infinity, Infinity);
     } else if (key === "c") copySelection();
     else if (key === "x") {
       if (copySelection()) deleteSelection();
@@ -1385,7 +1343,7 @@ const tree = createTree(document.querySelector<HTMLElement>("#tree")!, {
   flash,
 });
 const shapeEditor = createShapeEditor(shapeView, {
-  component: () => componentById(project, openId)!,
+  component: () => project.componentById(openId)!,
   changed: save,
 });
 for (const tab of tabs) {

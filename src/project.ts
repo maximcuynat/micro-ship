@@ -5,13 +5,10 @@
 // un composant change donc tous ses exemplaires.
 
 import {
-  createCircuit,
-  parse,
-  parseVertex,
-  serialize,
-  type Circuit,
+  Circuit,
   type Footprint,
   type Footprints,
+  parseVertex,
   type Pin,
   type Saved,
   type Side,
@@ -44,9 +41,6 @@ export interface Component {
 
 export type Item = Folder | Component;
 
-export interface Project {
-  items: Item[];
-}
 
 export const ITEM_NAME_MAX = 32;
 const MIN_SIDE = 2;
@@ -55,126 +49,23 @@ const DEFAULT_WIDTH = 4;
 
 const newId = () => Math.random().toString(36).slice(2, 10);
 
-export const itemById = (p: Project, id: string): Item | undefined => p.items.find((item) => item.id === id);
 
-export function componentById(p: Project, id: string): Component | undefined {
-  const item = itemById(p, id);
-  return item?.type === "component" ? item : undefined;
-}
 
-export const components = (p: Project): Component[] =>
-  p.items.filter((item): item is Component => item.type === "component");
 
-/** « NAND », puis « NAND 2 »… parmi les éléments du même dossier. */
-function freeName(p: Project, parent: string | null, wanted: string): string {
-  const taken = new Set(p.items.filter((item) => item.parent === parent).map((item) => item.name));
-  let name = wanted;
-  for (let i = 2; taken.has(name); i++) name = `${wanted} ${i}`;
-  return name;
-}
 
-export function addFolder(p: Project, parent: string | null, name = "Dossier"): Folder {
-  const folder: Folder = { type: "folder", id: newId(), name: freeName(p, parent, name), parent };
-  p.items.push(folder);
-  return folder;
-}
 
-export function addComponent(
-  p: Project,
-  parent: string | null,
-  name = "Composant",
-  circuit: Circuit = createCircuit(),
-): Component {
-  const component: Component = {
-    type: "component",
-    id: newId(),
-    name: freeName(p, parent, name),
-    parent,
-    circuit: serialize(circuit),
-    shape: { pins: {} },
-  };
-  p.items.push(component);
-  return component;
-}
 
-/** Le brouillon du projet, créé s'il manque. */
-export function draftOf(p: Project): Component {
-  let draft = components(p).find((component) => component.draft);
-  if (!draft) {
-    draft = addComponent(p, null, "Brouillon");
-    draft.draft = true;
-  }
-  return draft;
-}
 
-/** Enregistre le brouillon : il devient un composant à la racine. */
-export function saveDraft(p: Project, id: string): Component | null {
-  const component = componentById(p, id);
-  if (!component?.draft) return null;
-  delete component.draft;
-  component.name = freeName(p, null, "Composant");
-  return component;
-}
 
-export function renameItem(p: Project, id: string, name: string): boolean {
-  const item = itemById(p, id);
-  const next = name.trim().slice(0, ITEM_NAME_MAX);
-  if (!item || next === "") return false;
-  item.name = next;
-  return true;
-}
 
-/** Vrai si `id` est le dossier `folder` ou se trouve quelque part dedans. */
-function isWithin(p: Project, id: string | null, folder: string): boolean {
-  const seen = new Set<string>();
-  for (let current = id; current !== null && !seen.has(current); current = itemById(p, current)?.parent ?? null) {
-    if (current === folder) return true;
-    seen.add(current);
-  }
-  return false;
-}
 
-/** Range un élément dans un dossier (ou à la racine). Un dossier n'entre pas dans lui-même. */
-export function moveItem(p: Project, id: string, parent: string | null): boolean {
-  const item = itemById(p, id);
-  if (!item || item.parent === parent) return false;
-  if (parent !== null && (itemById(p, parent)?.type !== "folder" || isWithin(p, parent, id))) return false;
-  item.name = freeName(p, parent, item.name);
-  item.parent = parent;
-  return true;
-}
 
 /** Les composants posés directement dans un composant. */
 const uses = (component: Component): string[] =>
   component.circuit.comps.flatMap(([, kind, , , ref]) => (kind === "chip" && ref ? [ref] : []));
 
-/** Vrai si `target` est posé dans `from`, directement ou à travers d'autres. */
-function contains(p: Project, from: string, target: string, seen = new Set<string>()): boolean {
-  if (seen.has(from)) return false;
-  seen.add(from);
-  const component = componentById(p, from);
-  return !!component && uses(component).some((ref) => ref === target || contains(p, ref, target, seen));
-}
 
-/** Un composant ne peut se contenir ni directement ni à travers un autre. */
-export const canContain = (p: Project, host: string, ref: string): boolean =>
-  host !== ref && componentById(p, ref)?.draft !== true && !!componentById(p, ref) && !contains(p, ref, host);
 
-/** Supprime un élément. Renvoie la raison du refus, ou null si c'est fait. */
-export function removeItem(p: Project, id: string): string | null {
-  const item = itemById(p, id);
-  if (!item) return "Élément introuvable.";
-  if (item.type === "folder" && p.items.some((other) => other.parent === id)) {
-    return "Ce dossier n'est pas vide.";
-  }
-  if (item.type === "component") {
-    const host = components(p).find((other) => other.id !== id && uses(other).includes(id));
-    if (host) return `« ${item.name} » est utilisé dans « ${host.name} ».`;
-    if (components(p).length === 1) return "Il faut garder au moins un composant.";
-  }
-  p.items = p.items.filter((other) => other.id !== id);
-  return null;
-}
 
 // ---------- Forme ----------
 
@@ -234,21 +125,10 @@ export function renamePin(component: Component, from: string, to: string) {
 
 // ---------- Lecture des circuits ----------
 
-/** Les formes qu'on peut poser dans `host`. */
-export const footprintsFor =
-  (p: Project, host: string): Footprints =>
-  (ref) =>
-    canContain(p, host, ref) ? footprint(componentById(p, ref)!) : null;
 
-/** Le circuit d'un composant, avec les formes à jour des composants qu'il contient. */
-export function circuitOf(p: Project, id: string): Circuit {
-  const component = componentById(p, id);
-  return (component && parse(component.circuit, footprintsFor(p, id))) || createCircuit();
-}
 
 // ---------- Enregistrement ----------
 
-export const serializeProject = (p: Project) => ({ version: 3, items: p.items });
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
@@ -272,63 +152,203 @@ function parseShape(data: unknown): Shape {
 /** Relit un circuit enregistré en gardant ses composants posés, quels qu'ils soient. */
 function parseSaved(data: unknown): Saved | null {
   const anything: Footprints = () => ({ name: "", w: MIN_SIDE, h: MIN_SIDE, pins: [] });
-  const circuit = parse(data, anything);
-  return circuit && serialize(circuit);
+  const circuit = Circuit.parse(data, anything);
+  return circuit && circuit.serialize();
 }
 
-/** Relit un projet enregistré. Renvoie null si ce n'en est pas un. */
-export function parseProject(data: unknown): Project | null {
-  if (!isRecord(data) || data.version !== 3 || !Array.isArray(data.items)) return null;
-  const p: Project = { items: [] };
-  for (const entry of data.items) {
-    if (!isRecord(entry)) continue;
-    const { type, id, name, parent } = entry;
-    if (typeof id !== "string" || typeof name !== "string" || itemById(p, id)) continue;
-    const base = { id, name: name.slice(0, ITEM_NAME_MAX), parent: typeof parent === "string" ? parent : null };
-    if (type === "folder") p.items.push({ type, ...base });
-    else if (type === "component") {
-      const circuit = parseSaved(entry.circuit);
-      if (!circuit) continue;
-      const component: Component = { type, ...base, circuit, shape: parseShape(entry.shape) };
-      if (entry.draft === true) component.draft = true;
-      p.items.push(component);
+/** Le projet : des dossiers et des composants, rangés dans une arborescence. */
+export class Project {
+  items: Item[] = [];
+
+  itemById(id: string): Item | undefined {
+    return this.items.find((item) => item.id === id);
+  }
+
+  components(): Component[] {
+    return this.items.filter((item): item is Component => item.type === "component");
+  }
+
+  /** Un composant ne peut se contenir ni directement ni à travers un autre. */
+  canContain(host: string, ref: string): boolean {
+    return host !== ref && this.componentById(ref)?.draft !== true && !!this.componentById(ref) && !this.contains(ref, host);
+  }
+
+  /** Les formes qu'on peut poser dans `host`. */
+  footprintsFor(host: string): Footprints {
+    return (ref) => (this.canContain(host, ref) ? footprint(this.componentById(ref)!) : null);
+  }
+
+  serialize() {
+    return { version: 3, items: this.items };
+  }
+
+  componentById(id: string): Component | undefined {
+    const item = this.itemById(id);
+    return item?.type === "component" ? item : undefined;
+  }
+
+  /** « NAND », puis « NAND 2 »… parmi les éléments du même dossier. */
+  private freeName(parent: string | null, wanted: string): string {
+    const taken = new Set(this.items.filter((item) => item.parent === parent).map((item) => item.name));
+    let name = wanted;
+    for (let i = 2; taken.has(name); i++) name = `${wanted} ${i}`;
+    return name;
+  }
+
+  addFolder(parent: string | null, name = "Dossier"): Folder {
+    const folder: Folder = { type: "folder", id: newId(), name: this.freeName(parent, name), parent };
+    this.items.push(folder);
+    return folder;
+  }
+
+  addComponent(
+    parent: string | null,
+    name = "Composant",
+    circuit: Circuit = new Circuit(),
+  ): Component {
+    const component: Component = {
+      type: "component",
+      id: newId(),
+      name: this.freeName(parent, name),
+      parent,
+      circuit: circuit.serialize(),
+      shape: { pins: {} },
+    };
+    this.items.push(component);
+    return component;
+  }
+
+  /** Le brouillon du projet, créé s'il manque. */
+  draftOf(): Component {
+    let draft = this.components().find((component) => component.draft);
+    if (!draft) {
+      draft = this.addComponent(null, "Brouillon");
+      draft.draft = true;
     }
+    return draft;
   }
-  // Un parent disparu ou une boucle de dossiers ramène l'élément à la racine.
-  for (const item of p.items) {
-    if (item.parent !== null && itemById(p, item.parent)?.type !== "folder") item.parent = null;
-    else if (item.parent !== null && item.type === "folder" && isWithin(p, item.parent, item.id)) item.parent = null;
-  }
-  return components(p).length > 0 ? p : null;
-}
 
-/**
- * Ajoute au projet le contenu d'un fichier, sans rien écraser : un projet arrive dans un
- * nouveau dossier, un simple circuit devient un composant. Renvoie le composant à ouvrir,
- * ou null si le fichier n'est ni l'un ni l'autre.
- */
-export function importData(p: Project, data: unknown): Component | null {
-  const incoming = parseProject(data);
-  if (!incoming) {
-    const circuit = parse(data);
-    return circuit && addComponent(p, null, "Circuit importé", circuit);
+  /** Enregistre le brouillon : il devient un composant à la racine. */
+  saveDraft(id: string): Component | null {
+    const component = this.componentById(id);
+    if (!component?.draft) return null;
+    delete component.draft;
+    component.name = this.freeName(null, "Composant");
+    return component;
   }
-  const folder = addFolder(p, null, "Import");
-  const ids = new Map(incoming.items.map((item) => [item.id, newId()]));
-  // Un brouillon vide n'apporte rien ; un brouillon dessiné arrive comme un composant.
-  incoming.items = incoming.items.filter(
-    (item) => item.type !== "component" || !item.draft || item.circuit.wires.length + item.circuit.comps.length > 0,
-  );
-  for (const item of incoming.items) {
-    if (item.type === "component") delete item.draft;
-    item.id = ids.get(item.id)!;
-    item.parent = item.parent === null ? folder.id : ids.get(item.parent)!;
+
+  renameItem(id: string, name: string): boolean {
+    const item = this.itemById(id);
+    const next = name.trim().slice(0, ITEM_NAME_MAX);
+    if (!item || next === "") return false;
+    item.name = next;
+    return true;
+  }
+
+  /** Vrai si `id` est le dossier `folder` ou se trouve quelque part dedans. */
+  private isWithin(id: string | null, folder: string): boolean {
+    const seen = new Set<string>();
+    for (let current = id; current !== null && !seen.has(current); current = this.itemById(current)?.parent ?? null) {
+      if (current === folder) return true;
+      seen.add(current);
+    }
+    return false;
+  }
+
+  /** Range un élément dans un dossier (ou à la racine). Un dossier n'entre pas dans lui-même. */
+  moveItem(id: string, parent: string | null): boolean {
+    const item = this.itemById(id);
+    if (!item || item.parent === parent) return false;
+    if (parent !== null && (this.itemById(parent)?.type !== "folder" || this.isWithin(parent, id))) return false;
+    item.name = this.freeName(parent, item.name);
+    item.parent = parent;
+    return true;
+  }
+
+  /** Vrai si `target` est posé dans `from`, directement ou à travers d'autres. */
+  private contains(from: string, target: string, seen = new Set<string>()): boolean {
+    if (seen.has(from)) return false;
+    seen.add(from);
+    const component = this.componentById(from);
+    return !!component && uses(component).some((ref) => ref === target || this.contains(ref, target, seen));
+  }
+
+  /** Supprime un élément. Renvoie la raison du refus, ou null si c'est fait. */
+  removeItem(id: string): string | null {
+    const item = this.itemById(id);
+    if (!item) return "Élément introuvable.";
+    if (item.type === "folder" && this.items.some((other) => other.parent === id)) {
+      return "Ce dossier n'est pas vide.";
+    }
     if (item.type === "component") {
-      item.circuit.comps = item.circuit.comps.map(([key, kind, dir, on, name]) =>
-        kind === "chip" ? [key, kind, dir, on, ids.get(name ?? "")] : [key, kind, dir, on, name],
-      );
+      const host = this.components().find((other) => other.id !== id && uses(other).includes(id));
+      if (host) return `« ${item.name} » est utilisé dans « ${host.name} ».`;
+      if (this.components().length === 1) return "Il faut garder au moins un composant.";
     }
-    p.items.push(item);
+    this.items = this.items.filter((other) => other.id !== id);
+    return null;
   }
-  return components(incoming)[0] ?? null;
+
+  /** Le circuit d'un composant, avec les formes à jour des composants qu'il contient. */
+  circuitOf(id: string): Circuit {
+    const component = this.componentById(id);
+    return (component && Circuit.parse(component.circuit, this.footprintsFor(id))) || new Circuit();
+  }
+
+  /**
+   * Ajoute au projet le contenu d'un fichier, sans rien écraser : un projet arrive dans un
+   * nouveau dossier, un simple circuit devient un composant. Renvoie le composant à ouvrir,
+   * ou null si le fichier n'est ni l'un ni l'autre.
+   */
+  importData(data: unknown): Component | null {
+    const incoming = Project.parse(data);
+    if (!incoming) {
+      const circuit = Circuit.parse(data);
+      return circuit && this.addComponent(null, "Circuit importé", circuit);
+    }
+    const folder = this.addFolder(null, "Import");
+    const ids = new Map(incoming.items.map((item) => [item.id, newId()]));
+    // Un brouillon vide n'apporte rien ; un brouillon dessiné arrive comme un composant.
+    incoming.items = incoming.items.filter(
+      (item) => item.type !== "component" || !item.draft || item.circuit.wires.length + item.circuit.comps.length > 0,
+    );
+    for (const item of incoming.items) {
+      if (item.type === "component") delete item.draft;
+      item.id = ids.get(item.id)!;
+      item.parent = item.parent === null ? folder.id : ids.get(item.parent)!;
+      if (item.type === "component") {
+        item.circuit.comps = item.circuit.comps.map(([key, kind, dir, on, name]) =>
+          kind === "chip" ? [key, kind, dir, on, ids.get(name ?? "")] : [key, kind, dir, on, name],
+        );
+      }
+      this.items.push(item);
+    }
+    return incoming.components()[0] ?? null;
+  }
+
+  /** Relit un projet enregistré. Renvoie null si ce n'en est pas un. */
+  static parse(data: unknown): Project | null {
+    if (!isRecord(data) || data.version !== 3 || !Array.isArray(data.items)) return null;
+    const p = new Project();
+    for (const entry of data.items) {
+      if (!isRecord(entry)) continue;
+      const { type, id, name, parent } = entry;
+      if (typeof id !== "string" || typeof name !== "string" || p.itemById(id)) continue;
+      const base = { id, name: name.slice(0, ITEM_NAME_MAX), parent: typeof parent === "string" ? parent : null };
+      if (type === "folder") p.items.push({ type, ...base });
+      else if (type === "component") {
+        const circuit = parseSaved(entry.circuit);
+        if (!circuit) continue;
+        const component: Component = { type, ...base, circuit, shape: parseShape(entry.shape) };
+        if (entry.draft === true) component.draft = true;
+        p.items.push(component);
+      }
+    }
+    // Un parent disparu ou une boucle de dossiers ramène l'élément à la racine.
+    for (const item of p.items) {
+      if (item.parent !== null && p.itemById(item.parent)?.type !== "folder") item.parent = null;
+      else if (item.parent !== null && item.type === "folder" && p.isWithin(item.parent, item.id)) item.parent = null;
+    }
+    return p.components().length > 0 ? p : null;
+  }
 }

@@ -1,8 +1,15 @@
 // Vue « Forme » : ce qu'on voit d'un composant quand on le pose. Un canvas quadrillé où l'on
 // tire les quatre arêtes du rectangle et où l'on glisse les broches sur son bord.
 
-import { pinPosition, type Footprint, type Side } from "./model";
-import { footprint, type Component } from "./project";
+import {
+  type Footprint,
+  pinPosition,
+  type Side,
+} from "./model";
+import {
+  type Component,
+  footprint,
+} from "./project";
 
 const UNIT = 40;
 const SVG = "http://www.w3.org/2000/svg";

@@ -1,7 +1,11 @@
 // Panneau de gauche : l'arborescence des dossiers et des composants.
 
 import { ICONS } from "./icons";
-import { addComponent, addFolder, ITEM_NAME_MAX, moveItem, removeItem, renameItem, type Item, type Project } from "./project";
+import {
+  type Item,
+  ITEM_NAME_MAX,
+  Project,
+} from "./project";
 
 export interface TreeHost {
   project: () => Project;
@@ -45,7 +49,7 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
 
   function create(type: Item["type"], parent: string | null) {
     if (parent) collapsed.delete(parent);
-    const item = type === "folder" ? addFolder(host.project(), parent) : addComponent(host.project(), parent);
+    const item = type === "folder" ? host.project().addFolder(parent) : host.project().addComponent(parent);
     host.changed();
     if (type === "component") host.open(item.id);
     renaming = item.id;
@@ -60,7 +64,7 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
       return;
     }
     confirming = null;
-    const refusal = removeItem(host.project(), item.id);
+    const refusal = host.project().removeItem(item.id);
     if (refusal) host.flash(refusal);
     else host.changed();
     render();
@@ -76,7 +80,7 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
       if (done) return;
       done = true;
       renaming = null;
-      if (keep && renameItem(host.project(), item.id, input.value)) host.changed();
+      if (keep && host.project().renameItem(item.id, input.value)) host.changed();
       render();
     };
     input.addEventListener("keydown", (event) => {
@@ -191,7 +195,7 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
         const id = under.closest<HTMLElement>(".row")?.dataset.id;
         const over = host.project().items.find((other) => other.id === id);
         const parent = !over ? null : over.type === "folder" ? over.id : over.parent;
-        if (moveItem(host.project(), item.id, parent)) {
+        if (host.project().moveItem(item.id, parent)) {
           if (parent) collapsed.delete(parent);
           host.changed();
           render();
