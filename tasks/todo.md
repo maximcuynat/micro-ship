@@ -252,3 +252,8 @@ faute de colonnes pour 16 coudes. Le sélectionner en entier (⇧ glisser) le d�
 - [x] Les barres se centrent sur la zone de dessin ; largeur minimale de l'application : 960
 - [x] En mode Forme, la barre ne garde que Exporter et Importer ; la forme est sur le même axe
 - [x] « entrée / sortie » dans les textes du mode Forme
+
+## Étape 20 : version 0.0.2 et page GitHub
+
+- [x] README en français avec trois captures, fiche du dépôt
+- [x] Version 0.0.2, installateurs construits (application arm64 lancée), tag et release sur `main`
