@@ -227,3 +227,16 @@ describe("arborescence", () => {
     expect(p.importData({ foo: 1 })).toBeNull();
   });
 });
+
+describe("tout effacer", () => {
+  it("il ne reste qu'un brouillon vide", () => {
+    const p = new Project();
+    p.draftOf().circuit.wires.push("0,0,h");
+    const folder = p.addFolder(null);
+    p.addComponent(folder.id, "NOT", inverter());
+    const draft = p.clear();
+    expect(p.items).toEqual([draft]);
+    expect(draft.draft).toBe(true);
+    expect(draft.circuit).toEqual(new Circuit().serialize());
+  });
+});

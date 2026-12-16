@@ -26,6 +26,8 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
   const collapsed = new Set<string>();
   let renaming: string | null = null;
   let menu: HTMLElement | null = null;
+  /** ⌘/Ctrl A dans le panneau : tout est sélectionné, Suppr efface tout. */
+  let all = false;
 
   const isDraft = (item: Item) => item.type === "component" && item.draft === true;
 
@@ -125,6 +127,67 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
   });
   window.addEventListener("blur", closeMenu);
 
+  // ---------- Tout sélectionner, tout effacer ----------
+
+  function selectAll(next: boolean) {
+    if (all === next) return;
+    all = next;
+    render();
+  }
+
+  /** Rien de ce qu'on efface ici ne s'annule : on demande confirmation. */
+  function confirmClear(x: number, y: number) {
+    openMenu(x, y, [
+      {
+        label: "Tout supprimer, brouillon compris",
+        run() {
+          all = false;
+          host.project().clear();
+          host.changed();
+          render();
+        },
+      },
+      { label: "Annuler", run: () => selectAll(false) },
+    ]);
+    menu!.querySelector("button")!.focus();
+  }
+
+  // Le panneau prend le clavier quand on clique dedans, et le rend dès qu'on clique ailleurs.
+  panel.tabIndex = -1;
+  panel.addEventListener("pointerdown", (event) => {
+    if ((event.target as Element).closest("input")) return;
+    selectAll(false);
+    panel.focus();
+  });
+  window.addEventListener(
+    "pointerdown",
+    (event) => {
+      const target = event.target as Node;
+      if (panel.contains(target) || menu?.contains(target)) return;
+      panel.blur();
+      selectAll(false);
+    },
+    true,
+  );
+  panel.addEventListener("keydown", (event) => {
+    if (event.target instanceof HTMLInputElement) return;
+    const selectKey = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a";
+    const deleteKey = all && (event.key === "Delete" || event.key === "Backspace");
+    const cancelKey = all && event.key === "Escape";
+    if (!selectKey && !deleteKey && !cancelKey) return;
+    // Ces touches ne doivent pas agir aussi sur le circuit.
+    event.preventDefault();
+    event.stopPropagation();
+    if (selectKey) selectAll(true);
+    else if (deleteKey) {
+      const { right, top } = panel.getBoundingClientRect();
+      confirmClear(right + 8, top);
+    } else {
+      closeMenu();
+      selectAll(false);
+    }
+  });
+
   // ---------- Lignes ----------
 
   function nameField(item: Item) {
@@ -159,6 +222,7 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
     element.dataset.id = item.id;
     element.style.paddingLeft = `${8 + depth * 16}px`;
     if (item.id === host.current()) element.setAttribute("aria-current", "true");
+    if (all) element.setAttribute("aria-selected", "true");
 
     if (renaming === item.id) element.append(nameField(item));
     else {
@@ -250,6 +314,7 @@ export function createTree(panel: HTMLElement, host: TreeHost) {
     openMenu(event.clientX, event.clientY, [
       { label: "Nouveau composant", run: () => create("component", null) },
       { label: "Nouveau dossier", run: () => create("folder", null) },
+      { label: "Tout supprimer…", run: () => confirmClear(event.clientX, event.clientY) },
     ]);
   });
 

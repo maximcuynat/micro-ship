@@ -228,6 +228,12 @@ export class Project {
     return draft;
   }
 
+  /** Efface tout : il ne reste qu'un brouillon vide, qui est rendu. */
+  clear(): Component {
+    this.items = [];
+    return this.draftOf();
+  }
+
   /** Enregistre le brouillon : il devient un composant à la racine. */
   saveDraft(id: string): Component | null {
     const component = this.componentById(id);

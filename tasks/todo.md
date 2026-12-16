@@ -177,3 +177,8 @@ Non essayés : import/export de projet, suppression de composant, copier-coller 
 - [x] Tout est centré sur l'axe de la barre d'outils (onglets, vue Forme et ses consignes), barres du haut à 40 de haut, colonne de gauche de la marge haute à la marge basse
 - [x] Mesuré à l'écran : hauteurs de contrôles 32 (touches 24), barre et onglets centrés en x = 600 sur 1200
 - [x] Bug trouvé et corrigé : confirmation de suppression qui plantait au second clic
+
+## Étape 13 : tout effacer depuis le panneau (2026-12-16)
+
+- [x] ⌘/Ctrl A dans le panneau des composants sélectionne tout, Suppr puis confirmation efface tout (brouillon compris) ; aussi au clic droit dans le vide
+- [x] 60 tests ; à l'écran : ⌘A sur le canvas ne touche pas au panneau, confirmation, rechargement vide (confirmation validée au clic, touche Entrée non vérifiée)

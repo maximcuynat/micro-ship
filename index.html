@@ -234,7 +234,11 @@
       .row:hover {
         background: var(--raised);
       }
-      .row[aria-current="true"] {
+      #tree:focus {
+        outline: none;
+      }
+      .row[aria-current="true"],
+      .row[aria-selected="true"] {
         background: var(--active);
       }
       .row.folder .name {
@@ -531,6 +535,7 @@
       <li><kbd>⌘/Ctrl ⇧ Z</kbd>Rétablir</li>
       <li><kbd>⌘/Ctrl C V</kbd>Copier, coller</li>
       <li><kbd>⌘/Ctrl A</kbd>Tout sélectionner</li>
+      <li><kbd>⌘/Ctrl A, Suppr</kbd>Dans le panneau : tout effacer</li>
     </ul>
     <script type="module" src="/src/main.ts"></script>
   </body>
