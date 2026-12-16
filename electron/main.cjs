@@ -6,7 +6,7 @@ function createWindow() {
   const win = new BrowserWindow({
     width: 1280,
     height: 800,
-    minWidth: 720,
+    minWidth: 960,
     minHeight: 480,
     title: "MicroShip",
     backgroundColor: "#12161c",

@@ -246,3 +246,9 @@ faute de colonnes pour 16 coudes. Le sélectionner en entier (⇧ glisser) le d�
 - [x] Sans horloge, le ralenti est un bouton de la barre d'outils
 - [x] Aide en trois groupes ; infobulles « Entrée » et « Sortie »
 - [x] En-tête : nom et broches, bouton « Enregistrer » pour le brouillon, bascule Circuit / Forme à pastille glissante
+
+## Étape 19 : défauts trouvés à l'audit
+
+- [x] Les barres se centrent sur la zone de dessin ; largeur minimale de l'application : 960
+- [x] En mode Forme, la barre ne garde que Exporter et Importer ; la forme est sur le même axe
+- [x] « entrée / sortie » dans les textes du mode Forme

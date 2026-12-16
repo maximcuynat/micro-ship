@@ -61,15 +61,16 @@ export function createShapeEditor(view: HTMLElement, host: { component: () => Co
     emptyEl.hidden = foot.pins.length > 0;
     const { width, height } = svg.getBoundingClientRect();
     if (shown !== component.id) {
-      // Centré sur l'axe de la barre d'outils, calé sur le quadrillage.
+      // Centré sur l'axe de la barre d'outils ; en hauteur, calé sur le quadrillage.
       shown = component.id;
       const snap = (value: number) => Math.round(value / UNIT) * UNIT;
-      origin = { x: snap((width - foot.w * UNIT) / 2), y: snap((height - foot.h * UNIT) / 2) };
+      origin = { x: Math.round((width - foot.w * UNIT) / 2), y: snap((height - foot.h * UNIT) / 2) };
     }
     svg.replaceChildren();
 
     let grid = "";
-    for (let x = 0; x <= width; x += UNIT) grid += `M${x} 0V${height}`;
+    // Le quadrillage suit la forme : ses lignes verticales passent par ses bords.
+    for (let x = origin.x % UNIT; x <= width; x += UNIT) grid += `M${x} 0V${height}`;
     for (let y = 0; y <= height; y += UNIT) grid += `M0 ${y}H${width}`;
     add("path", { d: grid, class: "gridline" });
 

@@ -156,6 +156,7 @@ const subtitleEl = document.querySelector<HTMLElement>("#subtitle")!;
 const identity = document.querySelector<HTMLButtonElement>("#identity")!;
 const saveButton = document.querySelector<HTMLButtonElement>("#save-draft")!;
 const viewSwitch = document.querySelector<HTMLElement>("#views")!;
+const toolbar = document.querySelector<HTMLElement>(".toolbar")!;
 const tabs = [...document.querySelectorAll<HTMLButtonElement>("[data-view]")];
 const toolButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-tool]")];
 
@@ -430,6 +431,7 @@ function showView(next: typeof view) {
   shapeView.hidden = view !== "shape";
   for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.dataset.view === view));
   viewSwitch.dataset.active = view;
+  toolbar.dataset.view = view;
   updateClockBar();
   if (view === "shape") {
     sync();

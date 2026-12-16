@@ -18,6 +18,8 @@
         --bar: 40px;
         --edge: 16px;
         --panel-w: 256px;
+        /* L'axe commun de tout ce qui flotte : le milieu de la zone de dessin, à droite du panneau. */
+        --axis: calc(50% + (var(--panel-w) + var(--edge)) / 2);
         --radius-panel: 12px;
         --radius-control: 8px;
         --text: 400 13px/16px system-ui, sans-serif;
@@ -129,7 +131,7 @@
         padding: 4px;
       }
       #tabs {
-        left: 50%;
+        left: var(--axis);
         transform: translateX(-50%);
       }
       /* En-tête : qui est ouvert (nom et broches), puis le mode, en deux positions. */
@@ -249,7 +251,7 @@
       }
       #status {
         top: calc(var(--edge) + var(--bar) + 8px);
-        left: 50%;
+        left: var(--axis);
         transform: translateX(-50%);
         z-index: 3;
         display: flex;
@@ -377,7 +379,7 @@
 
       /* Barre de l'horloge : sur le même axe, au-dessus de la barre d'outils. */
       #clock {
-        left: 50%;
+        left: var(--axis);
         bottom: calc(var(--edge) + var(--bar) + 8px);
         transform: translateX(-50%);
         z-index: 2;
@@ -411,7 +413,7 @@
 
       /* Barre d'outils : au milieu, 32 par bouton. */
       .toolbar {
-        left: 50%;
+        left: var(--axis);
         bottom: var(--edge);
         transform: translateX(-50%);
         z-index: 2;
@@ -420,6 +422,9 @@
         gap: 4px;
         height: var(--bar);
         padding: 4px;
+      }
+      .toolbar[data-view="shape"] > :not(#export, #import, #file) {
+        display: none;
       }
       .toolbar button {
         position: relative;
@@ -472,15 +477,17 @@
         z-index: 1;
         background: var(--bg);
       }
+      /* Dessinée à droite du panneau : la forme tombe sur le même axe que les barres. */
       #shape > svg {
         display: block;
-        width: 100%;
+        margin-left: calc(var(--panel-w) + var(--edge));
+        width: calc(100% - var(--panel-w) - var(--edge));
         height: 100%;
         touch-action: none;
       }
       #shape .controls {
         position: absolute;
-        left: 0;
+        left: calc(var(--panel-w) + var(--edge));
         right: 0;
         bottom: calc(var(--edge) * 2 + var(--bar));
         display: flex;
@@ -550,8 +557,8 @@
     <section id="shape" hidden aria-label="Forme du composant">
       <svg></svg>
       <div class="controls">
-        <p id="no-pins">Ajoute des Input et des Output dans le circuit pour avoir des broches.</p>
-        <span>Tire une arête pour redimensionner, une broche pour la déplacer. Plein : input. Creux : output.</span>
+        <p id="no-pins">Ajoute des entrées et des sorties dans le circuit pour avoir des broches.</p>
+        <span>Tire une arête pour redimensionner, une broche pour la déplacer. Plein : entrée. Creux : sortie.</span>
         <button id="reset-shape" class="control">Forme automatique</button>
       </div>
     </section>
