@@ -7,3 +7,4 @@
 - **Actions sur les données (2026-12-16)** : ne pas demander à l'utilisateur de coller une commande en console pour gérer ses circuits. Ce qu'il doit pouvoir faire se fait dans l'application, au clavier.
 - **Blocs (2026-12-16)** : les préférer compacts et orientables dans les quatre sens ; une taille fixe (8 bits) doit être un réglage.
 - **Déplacer sans rien casser (2026-12-16)** : une piste recalculée garde le côté d'accroche à chaque bout. Comparer les connexions avant et après sur des circuits au hasard, pas seulement sur des exemples.
+- **En-tête (2026-12-16)** : un nom et deux boutons posés à plat ne suffisent pas. Montrer l'état (broches, non enregistré), une action claire, et un sélecteur de mode qui se voit comme tel.

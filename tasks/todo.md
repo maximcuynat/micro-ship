@@ -240,3 +240,9 @@ position possible.
 
 Limite connue : un ruban de pistes parallèles serré (deux peignes de 16 à 6 cases) ne se décale que dans 9 positions sur 81,
 faute de colonnes pour 16 coudes. Le sélectionner en entier (⇧ glisser) le déplace d’ n bloc.
+
+## Étape 18 : retouches et en-tête
+
+- [x] Sans horloge, le ralenti est un bouton de la barre d'outils
+- [x] Aide en trois groupes ; infobulles « Entrée » et « Sortie »
+- [x] En-tête : nom et broches, bouton « Enregistrer » pour le brouillon, bascule Circuit / Forme à pastille glissante

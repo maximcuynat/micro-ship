@@ -152,6 +152,10 @@ const fileInput = document.querySelector<HTMLInputElement>("#file")!;
 const nameInput = document.querySelector<HTMLInputElement>("#rename")!;
 const shapeView = document.querySelector<HTMLElement>("#shape")!;
 const titleEl = document.querySelector<HTMLElement>("#title")!;
+const subtitleEl = document.querySelector<HTMLElement>("#subtitle")!;
+const identity = document.querySelector<HTMLButtonElement>("#identity")!;
+const saveButton = document.querySelector<HTMLButtonElement>("#save-draft")!;
+const viewSwitch = document.querySelector<HTMLElement>("#views")!;
 const tabs = [...document.querySelectorAll<HTMLButtonElement>("[data-view]")];
 const toolButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-tool]")];
 
@@ -171,8 +175,10 @@ function updateStatus() {
 
 const clockBar = document.querySelector<HTMLElement>("#clock")!;
 const runButton = document.querySelector<HTMLButtonElement>("#clock-run")!;
-const speedButtons = [...clockBar.querySelectorAll<HTMLButtonElement>("[data-speed]")];
-const clockOnly = [...clockBar.querySelectorAll<HTMLElement>(':scope > button:not([data-speed="slow"]), :scope > .divider')];
+const speedButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-speed]")];
+/** Sans horloge, le ralenti est un bouton de la barre d'outils : la barre du dessus disparaît. */
+const slowTool = [...document.querySelectorAll<HTMLElement>("#slow, #slow-divider")];
+const clockOnly = [...clockBar.querySelectorAll<HTMLElement>(":scope > button, :scope > .divider")];
 const isSpeed = (value: unknown): value is Speed => typeof value === "string" && Object.hasOwn(SPEEDS, value);
 
 // ---------- Largeur des bus ----------
@@ -186,7 +192,11 @@ const selectedBuses = () => [...selection.comps].filter((key) => circuit.comps.g
 function updateBitsField() {
   const selected = selectedBuses();
   const shown = view === "circuit" && (selected.length > 0 || tool === "split" || tool === "busin" || tool === "busout");
-  for (const element of bitsField.parentElement!.children) (element as HTMLElement).hidden = !shown;
+  for (const element of bitsField.parentElement!.children) {
+    // Le filet sépare la largeur des commandes d'horloge : sans elles, il ne sépare rien.
+    (element as HTMLElement).hidden = !shown || (element.className === "divider" && !sim.hasClock);
+  }
+  clockBar.hidden = view !== "circuit" || (!shown && !sim.hasClock);
   if (document.activeElement !== bitsField) bitsField.value = String(circuit.comps.get(selected[0] ?? "")?.bits ?? nextBits);
 }
 
@@ -217,12 +227,12 @@ function setBits(wanted: number) {
 }
 
 function updateClockBar() {
-  clockBar.hidden = view !== "circuit";
   updateBitsField();
   runButton.textContent = sim.running ? "Pause" : "Lecture";
   for (const button of speedButtons) button.setAttribute("aria-pressed", String(button.dataset.speed === sim.speed));
   // Sans horloge, il ne reste que le ralenti, pour voir les signaux avancer d'étage en étage.
   for (const element of clockOnly) element.hidden = !sim.hasClock;
+  for (const element of slowTool) element.hidden = sim.hasClock;
 }
 
 function toggleClock() {
@@ -419,7 +429,7 @@ function showView(next: typeof view) {
   endRename(true);
   shapeView.hidden = view !== "shape";
   for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.dataset.view === view));
-  titleEl.textContent = project.componentById(openId)?.name ?? "";
+  viewSwitch.dataset.active = view;
   updateClockBar();
   if (view === "shape") {
     sync();
@@ -433,7 +443,6 @@ function showView(next: typeof view) {
 function projectChanged() {
   children.clear();
   if (!project.componentById(openId)) openComponent(project.components()[0]!.id);
-  titleEl.textContent = project.componentById(openId)?.name ?? "";
   // Un composant renommé doit changer de nom sur les blocs déjà affichés.
   const footprints = project.footprintsFor(openId);
   for (const comp of circuit.comps.values()) if (comp.ref) comp.foot = footprints(comp.ref) ?? comp.foot;
@@ -486,10 +495,37 @@ function saveCircuit() {
     return;
   }
   project.draftOf();
-  titleEl.textContent = saved.name;
   tree.rename(saved.id);
   saveNow();
 }
+
+// ---------- En-tête ----------
+
+/** Le nom de ce qui est ouvert, et ses broches : ce qu'il montrera une fois posé ailleurs. */
+function updateHeader() {
+  const component = project.componentById(openId);
+  if (!component) return;
+  const count = (kind: Comp["kind"], word: string) => {
+    const n = [...circuit.comps.values()].filter((comp) => comp.kind === kind).length;
+    return n === 0 ? "" : `${n} ${word}${n > 1 ? "s" : ""}`;
+  };
+  const pins = [count("input", "entrée"), count("output", "sortie")].filter(Boolean).join(" · ");
+  titleEl.textContent = component.name;
+  subtitleEl.textContent = component.draft ? "Non enregistré" : pins || "Aucune broche";
+  identity.title = component.draft ? component.name : `Renommer ${component.name}`;
+  saveButton.hidden = !component.draft;
+}
+
+identity.addEventListener("click", () => {
+  identity.blur();
+  const component = project.componentById(openId);
+  if (component && !component.draft) tree.rename(component.id);
+});
+saveButton.addEventListener("click", () => {
+  saveButton.blur();
+  saveCircuit();
+  draw();
+});
 
 // ---------- Fichiers ----------
 
@@ -1081,6 +1117,7 @@ function draw() {
   }
 
   updateBitsField();
+  updateHeader();
   elapsed = 0; // le temps écoulé n'avance les leviers qu'une fois
   if (moving && frame === 0) frame = requestAnimationFrame(animate);
   else if (!moving && frame === 0) lastFrame = 0;

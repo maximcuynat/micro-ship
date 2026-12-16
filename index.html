@@ -132,9 +132,74 @@
         left: 50%;
         transform: translateX(-50%);
       }
-      #title {
+      /* En-tête : qui est ouvert (nom et broches), puis le mode, en deux positions. */
+      #identity {
+        flex-direction: column;
+        align-items: flex-start;
+        min-width: 144px;
         padding: 0 12px;
+        text-align: left;
+      }
+      #title,
+      #subtitle {
+        max-width: 192px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #title {
         font-weight: 500;
+      }
+      #subtitle {
+        font: var(--small);
+      }
+      #save-draft {
+        gap: 8px;
+        padding: 0 4px 0 12px;
+        border: 1px solid var(--line);
+      }
+      #views {
+        position: relative;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        box-sizing: border-box;
+        height: var(--control);
+        margin-left: 4px;
+        padding: 2px;
+        border-radius: var(--radius-control);
+        background: var(--bg);
+      }
+      /* La pastille glisse d'un mode à l'autre. */
+      #views::before {
+        content: "";
+        position: absolute;
+        top: 2px;
+        bottom: 2px;
+        left: 2px;
+        width: calc(50% - 2px);
+        border-radius: 6px;
+        background: var(--ink);
+        transition: transform 160ms var(--ease);
+      }
+      #views[data-active="shape"]::before {
+        transform: translateX(100%);
+      }
+      #views .control {
+        position: relative;
+        height: 28px;
+        min-width: 80px;
+        border-radius: 6px;
+        font-weight: 500;
+        transition: color 160ms var(--ease);
+      }
+      #views .control:hover {
+        background: var(--raised);
+      }
+      #views .control[aria-pressed="true"] {
+        background: none;
+        color: var(--bg);
+      }
+      #views .control:focus-visible {
+        outline-color: var(--active);
       }
       #help-button {
         right: var(--edge);
@@ -167,6 +232,20 @@
       }
       .keys kbd {
         justify-self: start;
+      }
+      /* Un nouveau groupe : 8 de plus, et un filet au milieu. */
+      .keys li.group {
+        position: relative;
+        margin-top: 9px;
+      }
+      .keys li.group::before {
+        content: "";
+        position: absolute;
+        top: -5px;
+        left: 8px;
+        right: 8px;
+        height: 1px;
+        background: var(--line);
       }
       #status {
         top: calc(var(--edge) + var(--bar) + 8px);
@@ -484,11 +563,17 @@
       </header>
       <div class="items"></div>
     </aside>
-    <nav id="tabs" class="panel">
-      <span id="title"></span>
-      <button data-view="circuit" class="control" aria-pressed="true">Circuit</button>
-      <button data-view="shape" class="control" aria-pressed="false">Forme</button>
-    </nav>
+    <header id="tabs" class="panel">
+      <button id="identity" class="control">
+        <span id="title"></span>
+        <span id="subtitle"></span>
+      </button>
+      <button id="save-draft" class="control" hidden>Enregistrer<kbd>⌘S</kbd></button>
+      <nav id="views" aria-label="Mode" data-active="circuit">
+        <button data-view="circuit" class="control" aria-pressed="true">Circuit</button>
+        <button data-view="shape" class="control" aria-pressed="false">Forme</button>
+      </nav>
+    </header>
     <div id="ghost" hidden></div>
     <p id="status" role="status"></p>
     <input id="rename" aria-label="Nom de la broche" spellcheck="false" hidden />
@@ -543,12 +628,12 @@
         </svg>
       </button>
       <span class="divider"></span>
-      <button class="control" data-tool="input" aria-pressed="false" aria-label="Input" data-tip="Input (entrée)">
+      <button class="control" data-tool="input" aria-pressed="false" aria-label="Entrée" data-tip="Entrée">
         <svg viewBox="0 0 24 24">
           <path d="M5 6h8l6 6-6 6H5z" stroke-linejoin="round" />
         </svg>
       </button>
-      <button class="control" data-tool="output" aria-pressed="false" aria-label="Output" data-tip="Output (sortie)">
+      <button class="control" data-tool="output" aria-pressed="false" aria-label="Sortie" data-tip="Sortie">
         <svg viewBox="0 0 24 24">
           <circle cx="12" cy="12" r="7" />
           <circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none" />
@@ -566,6 +651,10 @@
       <button class="control" data-tool="busout" aria-pressed="false" aria-label="Afficheur de bus" data-tip="Afficheur de bus">
         <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="6" /><path d="M10 9h4v6h-4zM10 12h4" /></svg>
       </button>
+      <span class="divider" id="slow-divider"></span>
+      <button class="control" id="slow" data-speed="slow" aria-pressed="false" aria-label="Propagation lente" data-tip="Propagation lente">
+        <svg viewBox="0 0 24 24"><path d="M4 17a8 8 0 1 1 16 0M12 17L8 13" stroke-linejoin="round" /></svg>
+      </button>
       <span class="divider"></span>
       <button class="control" id="export" aria-label="Exporter" data-tip="Exporter le projet">
         <svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" stroke-linejoin="round" /></svg>
@@ -578,22 +667,22 @@
     <button id="help-button" class="panel" aria-controls="help" aria-expanded="false"><kbd>H</kbd>Aide</button>
     <ul class="keys" id="help" hidden>
       <li><kbd>H</kbd>Afficher ou masquer l'aide</li>
-      <li><kbd>⌘/Ctrl S</kbd>Enregistrer le brouillon</li>
       <li><kbd>Molette</kbd>Zoom</li>
       <li><kbd>Glisser le fond</kbd>Déplacer la vue</li>
-      <li><kbd>⇧ Glisser</kbd>Sélectionner une zone</li>
+      <li class="group"><kbd>⇧ Glisser</kbd>Sélectionner une zone</li>
       <li><kbd>Clic droit</kbd>Arrêter la pose, effacer</li>
       <li><kbd>R</kbd>Tourner</li>
-      <li><kbd>P</kbd>Pause ou lecture de l'horloge</li>
-      <li><kbd>N</kbd>Horloge pas à pas</li>
       <li><kbd>Double clic</kbd>Ouvrir, renommer une broche, saisir un nombre</li>
       <li><kbd>Suppr</kbd>Supprimer la sélection</li>
-      <li><kbd>Échap</kbd>Revenir à la sélection</li>
+      <li><kbd>P</kbd>Pause ou lecture de l'horloge</li>
+      <li><kbd>N</kbd>Horloge pas à pas</li>
+      <li class="group"><kbd>⌘/Ctrl S</kbd>Enregistrer le brouillon</li>
       <li><kbd>⌘/Ctrl Z</kbd>Annuler</li>
       <li><kbd>⌘/Ctrl ⇧ Z</kbd>Rétablir</li>
       <li><kbd>⌘/Ctrl C V</kbd>Copier, coller</li>
       <li><kbd>⌘/Ctrl A</kbd>Tout sélectionner</li>
       <li><kbd>⌘/Ctrl A, Suppr</kbd>Dans le panneau : tout effacer</li>
+      <li><kbd>Échap</kbd>Revenir à la sélection</li>
     </ul>
     <script type="module" src="/src/main.ts"></script>
   </body>
