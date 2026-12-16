@@ -35,6 +35,7 @@ import {
   vertexKey,
   wireEnds,
 } from "./model";
+import { type Axis, drawPath, moveSelection } from "./route";
 import {
   footprint,
   Project,
@@ -118,6 +119,8 @@ let selection: Selection = emptySelection();
 let clipboard: Clip | null = null;
 /** Pose de piste en cours : le dernier point posé, d'où part le prochain segment. */
 let anchor: { x: number; y: number } | null = null;
+/** L'axe par lequel le geste a quitté ce point : l'angle droit commence par là. */
+let bendAxis: Axis | null = null;
 
 type Stroke =
   | { kind: "erase"; wx: number; wy: number } // dernière position, en cases
@@ -127,12 +130,12 @@ type Stroke =
       kind: "move"; // déplacement de la sélection
       base: Circuit; // le circuit au début du geste
       origin: Selection;
-      clip: Clip;
       vx: number;
       vy: number;
       dx: number;
       dy: number;
       hit: Hit;
+      /** Le curseur a quitté sa case : ce n'est plus un simple clic, même si tout est refusé. */
       moved: boolean;
     }
   | { kind: "none" };
@@ -1030,14 +1033,20 @@ function draw() {
   // Sur un bloc, la piste part de son rond de connexion, pas de son centre.
   if (anchor) {
     let start = { x: anchor.x, y: anchor.y };
-    if (hover) {
-      const next = nextWaypoint(anchor, hover.wx, hover.wy);
-      start = portToward(anchor.x, anchor.y, hover.wx, hover.wy);
-      const still = next.x === anchor.x && next.y === anchor.y;
-      const end = still ? start : portToward(next.x, next.y, anchor.x, anchor.y);
+    const path = hover && pendingPath(hover.wx, hover.wy);
+    if (hover) start = portToward(anchor.x, anchor.y, hover.wx, hover.wy);
+    if (path && path.length > 1) {
+      const last = path.length - 1;
+      start = portToward(anchor.x, anchor.y, path[1]!.x, path[1]!.y);
+      const points = path.map((v, i) =>
+        i === 0 ? start : i === last ? portToward(v.x, v.y, path[i - 1]!.x, path[i - 1]!.y) : v,
+      );
       ctx.globalAlpha = 0.6;
       ctx.lineCap = "round";
-      segment(toScreenX(start.x), toScreenY(start.y), toScreenX(end.x), toScreenY(end.y), COLOR.low, wireWidth());
+      for (let i = 1; i < points.length; i++) {
+        const [a, b] = [points[i - 1]!, points[i]!];
+        segment(toScreenX(a.x), toScreenY(a.y), toScreenX(b.x), toScreenY(b.y), COLOR.low, wireWidth());
+      }
       ctx.globalAlpha = 1;
     }
     disc(toScreenX(start.x), toScreenY(start.y), Math.max(3, scale * 0.14), COLOR.moduleInk);
@@ -1102,11 +1111,11 @@ function selectTool(next: Tool, keepSelection = false) {
   draw();
 }
 
-/** Prochain point de la pose : le curseur ramené sur la ligne droite qui part du dernier point. */
-function nextWaypoint(from: { x: number; y: number }, wx: number, wy: number) {
-  return Math.abs(wx - from.x) >= Math.abs(wy - from.y)
-    ? { x: Math.round(wx), y: from.y }
-    : { x: from.x, y: Math.round(wy) };
+/** La piste que le prochain clic poserait, du dernier point jusqu'au curseur. */
+function pendingPath(wx: number, wy: number) {
+  const to = { x: Math.round(wx), y: Math.round(wy) };
+  if (!anchor) return null;
+  return drawPath(circuit, anchor, to, bendAxis ?? (Math.abs(wx - anchor.x) >= Math.abs(wy - anchor.y) ? "h" : "v"));
 }
 
 /** Efface ce qui se trouve sous un point. Renvoie vrai si quelque chose a été effacé. */
@@ -1319,7 +1328,6 @@ canvas.addEventListener("pointerdown", (event) => {
         kind: "move",
         base: circuit.clone(),
         origin: selection,
-        clip: circuit.extract(selection),
         vx,
         vy,
         dx: 0,
@@ -1341,15 +1349,20 @@ canvas.addEventListener("pointerdown", (event) => {
     stroke = { kind: "none" };
     if (anchor) {
       // Arrivée sur un point de connexion : la pose est finie, le prochain clic choisit un
-      // nouveau départ. Dans le vide, c'est un coude et la pose repart de là.
-      const next = nextWaypoint(anchor, wx, wy);
-      const arrived = circuit.isConnection(next.x, next.y);
-      circuit.layWire(anchor.x, anchor.y, next.x, next.y);
-      anchor = arrived ? null : next;
-      touch();
+      // nouveau départ. Dans le vide, la pose repart de là.
+      const path = pendingPath(wx, wy);
+      if (path) {
+        const arrived = circuit.isConnection(vx, vy);
+        if (path.length > 1) circuit.layPath(path);
+        anchor = arrived ? null : { x: vx, y: vy };
+        touch();
+      } else {
+        flash("Pas de chemin pour une piste jusqu'ici.");
+      }
     } else {
       anchor = { x: vx, y: vy };
     }
+    bendAxis = null;
   } else if (tool === "point") {
     stroke = { kind: "none" };
     circuit.togglePoint(vx, vy);
@@ -1368,6 +1381,12 @@ canvas.addEventListener("pointerdown", (event) => {
 canvas.addEventListener("pointermove", (event) => {
   const { sx, sy, wx, wy } = pointerPosition(event);
   hover = { wx, wy };
+  if (anchor) {
+    // Le premier écart après le point posé décide par où part l'angle droit.
+    const [ax, ay] = [Math.round(wx) - anchor.x, Math.round(wy) - anchor.y];
+    if (ax === 0 && ay === 0) bendAxis = null;
+    else bendAxis ??= Math.abs(ax) >= Math.abs(ay) ? "h" : "v";
+  }
   if (stroke?.kind === "pan") {
     // Un tremblement de quelques pixels reste un clic.
     if (stroke.click && Math.hypot(sx - stroke.sx, sy - stroke.sy) < 4) return;
@@ -1388,10 +1407,14 @@ canvas.addEventListener("pointermove", (event) => {
       stroke.dx = dx;
       stroke.dy = dy;
       stroke.moved = true;
-      circuit.replaceWith(stroke.base);
-      circuit.removeSelection(stroke.origin);
-      selection = circuit.insertClip(stroke.clip, dx, dy);
-      rebuild();
+      // Revenu au départ : le circuit d'origine tel quel, sans rien recalculer. Place prise ou
+      // piste sans chemin : la sélection reste à la dernière position possible.
+      const result = dx === 0 && dy === 0 ? { circuit: stroke.base, selection: stroke.origin } : moveSelection(stroke.base, stroke.origin, dx, dy);
+      if (result) {
+        circuit.replaceWith(result.circuit);
+        selection = result.selection;
+        rebuild();
+      }
     }
   } else if (stroke?.kind === "erase") {
     // On échantillonne le trajet pour ne rien sauter en glissant vite.

@@ -222,3 +222,21 @@ peignes debout et couché, rechargement. Limites : au-delà de 32 bits l'affiche
 un peigne de 256 pistes fait 256 cases ; les répartiteurs posés avec l'ancienne forme sont à rebrancher.
 
 - [x] Échap ramène toujours à l'outil Sélection, y compris depuis un champ, un menu ou la vue Forme
+
+## Étape 17 : pistes à angle droit et pistes qui suivent au déplacement
+
+- [x] `src/route.ts` : chemin sur le quadrillage qui ne crée aucun contact non voulu (blocs, points, broches, pistes)
+- [x] Outil Piste : un seul clic pose un angle droit ; l'axe suit le début du geste ; contourne les composants
+- [x] Déplacement : les pistes branchées suivent ; seules les pistes branchées ou recouvertes sont recalculées
+- [x] Déplacement : pas de superposition avec un autre bloc (la position est refusée au lieu de l'écraser)
+- [x] Test : pour tous les décalages, les connexions avant et après sont identiques
+- [x] Vérification à l'écran
+- [x] Chaque piste garde le côté par lequel elle touche son point d'accroche
+
+Revue : connexions comparées avant et après sur 8000 circuits tirés au hasard (150 dans `npm test`). Ce tirage a trouvé
+huit sortes de courts-circuits ou de coupures que les exemples écrits à la main ne voyaient pas. Tracé et déplacement
+essayés à l'écran. Une position qui créerait un contact ou n'a pas de chemin est refusée : le bloc reste à la dernière
+position possible.
+
+Limite connue : un ruban de pistes parallèles serré (deux peignes de 16 à 6 cases) ne se décale que dans 9 positions sur 81,
+faute de colonnes pour 16 coudes. Le sélectionner en entier (⇧ glisser) le déplace d’ n bloc.

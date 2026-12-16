@@ -6,3 +6,4 @@
 - **Interface (2026-12-15)** : pas d'icône dans les panneaux (la barre d'outils garde les siennes) ; une seule échelle de tailles (contrôle 32, barre 40, marge 16, texte 13 et 12) ; tout ce qui est flottant est centré sur le même axe que la barre d'outils. Mesurer les boîtes avec `getBoundingClientRect` avant de dire que c'est aligné.
 - **Actions sur les données (2026-12-16)** : ne pas demander à l'utilisateur de coller une commande en console pour gérer ses circuits. Ce qu'il doit pouvoir faire se fait dans l'application, au clavier.
 - **Blocs (2026-12-16)** : les préférer compacts et orientables dans les quatre sens ; une taille fixe (8 bits) doit être un réglage.
+- **Déplacer sans rien casser (2026-12-16)** : une piste recalculée garde le côté d'accroche à chaque bout. Comparer les connexions avant et après sur des circuits au hasard, pas seulement sur des exemples.

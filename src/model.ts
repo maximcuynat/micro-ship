@@ -385,11 +385,15 @@ export class Circuit {
       }
       path.push({ x, y });
     }
+    this.layPath(path);
+  }
+
+  /** Pose les pistes d'un chemin, d'intersections voisines. Seules ses deux extrémités sont visées. */
+  layPath(path: { x: number; y: number }[]) {
     this.keepingJoins(path, () => {
       for (let i = 1; i < path.length; i++) this.addWire(path[i - 1]!.x, path[i - 1]!.y, path[i]!.x, path[i]!.y);
     });
-    this.joinIfCrossing(x0, y0);
-    this.joinIfCrossing(x1, y1);
+    for (const end of [path[0]!, path[path.length - 1]!]) this.joinIfCrossing(end.x, end.y);
   }
 
   /** Pose un bloc. Il remplace ce qu'il recouvre. Un T sur lequel arrive une broche reste relié. */
@@ -570,7 +574,7 @@ export class Circuit {
   }
 
   /** Une piste ne passe ni à l'intérieur ni le long d'un composant : elle n'y touche que ses broches. */
-  private wireAllowed(x0: number, y0: number, x1: number, y1: number): boolean {
+  wireAllowed(x0: number, y0: number, x1: number, y1: number): boolean {
     const a = this.chipAt(x0, y0);
     const b = this.chipAt(x1, y1);
     if (a && b && a.key === b.key) return false;
@@ -578,7 +582,7 @@ export class Circuit {
   }
 
   /** Les blocs qui occupent une partie de la place qu'un bloc prendrait en (x, y). */
-  private overlapping(x: number, y: number, comp: Comp): string[] {
+  overlapping(x: number, y: number, comp: Comp): string[] {
     const w = comp.foot?.w ?? 0;
     const h = comp.foot?.h ?? 0;
     return [...this.comps]
