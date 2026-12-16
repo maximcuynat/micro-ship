@@ -10,7 +10,7 @@ import {
   Project,
   renamePin,
 } from "./project";
-import { Netlist } from "./sim";
+import { Netlist, Simulation } from "./sim";
 
 const block = (kind: Kind, on = false, name?: string): Comp => ({ kind, dir: 0, on, name });
 
@@ -238,5 +238,39 @@ describe("tout effacer", () => {
     expect(p.items).toEqual([draft]);
     expect(draft.draft).toBe(true);
     expect(draft.circuit).toEqual(new Circuit().serialize());
+  });
+});
+
+describe("bus à travers les composants", () => {
+  const port = (kind: Kind, name: string, value = 0): Comp => ({ ...block(kind, false, name), bits: 16, value: BigInt(value) });
+
+  it("un composant à broches de 8 bits, posé puis imbriqué, transmet son nombre", () => {
+    const p = new Project();
+    const wire = new Circuit();
+    wire.placeComp(0, 0, port("input", "A"));
+    wire.placeComp(3, 0, port("output", "S"));
+    wire.layWire(0, 0, 3, 0);
+    const inner = p.addComponent(null, "FIL", wire);
+    expect(footprint(inner).pins.map((pin) => pin.bits)).toEqual([16, 16]);
+
+    /** Pose `ref` entre une entrée et un afficheur, dans un nouveau composant. */
+    const around = (name: string, ref: Component, value: number) => {
+      const host = p.addComponent(null, name);
+      const c = new Circuit();
+      c.placeComp(0, 1, port("input", "A", value));
+      c.placeComp(2, 0, chip(p, host.id, ref));
+      c.placeComp(8, 1, port("output", "S"));
+      c.layWire(0, 1, 2, 1);
+      c.layWire(6, 1, 8, 1);
+      host.circuit = c.serialize();
+      return host;
+    };
+    const middle = around("MILIEU", inner, 0);
+    const top = around("HAUT", middle, 40_201);
+    const sim = new Simulation();
+    sim.rebuild(p.circuitOf(top.id), (ref) => p.circuitOf(ref));
+    sim.tick();
+    expect(sim.bus("8,1")).toBe(40_201n);
+    expect(sim.netlist.clashes.size).toBe(0);
   });
 });

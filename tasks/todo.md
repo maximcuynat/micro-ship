@@ -182,3 +182,43 @@ Non essayés : import/export de projet, suppression de composant, copier-coller 
 
 - [x] ⌘/Ctrl A dans le panneau des composants sélectionne tout, Suppr puis confirmation efface tout (brouillon compris) ; aussi au clic droit dans le vide
 - [x] 60 tests ; à l'écran : ⌘A sur le canvas ne touche pas au panneau, confirmation, rechargement vide (confirmation validée au clic, touche Entrée non vérifiée)
+
+## Étape 14 : mini PC, étape 0 — horloge et vitesse (2026-12-16)
+
+- [x] Bloc Horloge (kind `clock`), une seule phase pour tout le circuit, y compris dans les composants posés ; jamais enregistrée ni dans l'historique
+- [x] L'horloge ne bascule que quand le circuit est stable : la période ne peut pas être « trop courte »
+- [x] Vitesses : Lent (un étage par battement), 1 Hz, 10 Hz, Max ; pause et pas à pas
+- [x] Tests : diviseur par deux en NAND piloté par `Simulation.tick()` ; horloge dans un composant posé deux fois
+- [x] Barre de commande visible quand le circuit a une horloge ; vérification à l'écran
+
+## Étape 15 : mini PC, étape 0 — bus 8 bits, au choix
+
+Décision : pas de second type de piste. Une piste ordinaire devient un bus quand elle touche une broche de 8 bits
+(répartiteur, entrée 8 bits, afficheur). Le modèle des pistes, la sélection et les fichiers des pistes ne changent pas ;
+`Netlist.build` déplie un bus en 8 fils ordinaires, `step()` ne change pas. Tout reste faisable à plat.
+
+- [x] Répartiteur (8 pistes ↔ 1 bus), entrée 8 bits, afficheur de nombre ; broches de 8 bits sur les composants
+- [x] Une piste simple qui touche un bus est signalée, sans arrêter la simulation
+- [x] Démo dans les deux sens : un nombre affiché avec 8 pistes à plat, et avec un bus
+
+Revue : 74 tests, `tsc` et build propres. La fréquence 10 Hz est vérifiée par un test (la capture d'écran est trop lente pour la mesurer). À l'écran : horloge à 1 Hz, pause, pas, vitesse gardée au rechargement ;
+173 passe d'une entrée 8 bits à un afficheur par deux répartiteurs et 8 pistes ; une piste simple sur un bus est signalée.
+Limites : une seule horloge (même phase partout) ; bus de 8 bits seulement ; la forme d'un composant ne distingue pas
+visuellement les broches 8 bits dans l'éditeur .
+Sans horloge, la barre ne montre que « Lent » ; par défaut les signaux se propagent désormais d'\''un coup. Vérifié aussi à l'\''écran : composant à broches 8 bits posé en glissant (201), mode Max visible.
+
+## Étape 16 : bus compact et largeur réglable (2026-12-16)
+
+Retour de l'utilisateur : le répartiteur est trop gros, et la largeur doit se choisir (2 à 256 bits).
+
+- [x] Répartiteur : un peigne d'une colonne, bus à un bout, une piste par case des deux côtés, bit 0 près du bus ; R tourne dans les quatre sens
+- [x] Largeur par bloc (répartiteur, entrée, afficheur, broche de composant) ; champ « Bits » dans la barre du bas
+- [x] Nombres en BigInt, écrits en texte dans le fichier ; l'ancienne forme 8 bits est relue
+- [x] Largeurs différentes sur un même fil : signalé en rouge
+- [x] Tests 2, 16, 64 et 256 bits, aller-retour d'enregistrement, redimensionnement ; vérification à l'écran
+
+Revue : 77 tests, `tsc` et build propres. À l'écran : champ « Bits » (8 puis 16), 40201 à travers deux peignes de 16 pistes,
+peignes debout et couché, rechargement. Limites : au-delà de 32 bits l'afficheur montre la fin en hexadécimal ;
+un peigne de 256 pistes fait 256 cases ; les répartiteurs posés avec l'ancienne forme sont à rebrancher.
+
+- [x] Échap ramène toujours à l'outil Sélection, y compris depuis un champ, un menu ou la vue Forme

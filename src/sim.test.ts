@@ -3,10 +3,12 @@ import {
   Circuit,
   type Comp,
   edgeKey,
+  type Footprint,
   type Kind,
   type Side,
+  splitterFootprint,
 } from "./model";
-import { hasError, type Value, Netlist } from "./sim";
+import { hasError, type Value, Netlist, Simulation } from "./sim";
 
 const comp = (kind: Kind, dir: Side = 0, on = false): Comp => ({ kind, dir, on });
 
@@ -323,5 +325,230 @@ describe("sens du courant pour l'animation", () => {
     const netlist = chain(true);
     netlist.drivers[1]!.comp.on = false;
     expect(ways(netlist)).toEqual([0, 0]);
+  });
+});
+
+describe("horloge", () => {
+  /** Un diviseur par deux tout en NAND : sa sortie change à chaque cycle d'horloge. */
+  function divider() {
+    let count = 2;
+    const transistors: Netlist["transistors"] = [];
+    const net = () => count++;
+    const nand = (a: number, b: number, y = net()) => {
+      const mid = net();
+      transistors.push({ kind: "pmos", gate: a, a: 0, b: y }, { kind: "pmos", gate: b, a: 0, b: y });
+      transistors.push({ kind: "nmos", gate: a, a: y, b: mid }, { kind: "nmos", gate: b, a: mid, b: 1 });
+      return y;
+    };
+    const [clk, reset] = [net(), net()];
+    const latch = (d: number, enable: number) => {
+      const [q, nq] = [net(), net()];
+      const set = nand(d, enable);
+      const clear = nand(set, enable);
+      nand(set, nq, q);
+      nand(clear, q, nq);
+      return q;
+    };
+    const back = net();
+    const notD = nand(back, reset);
+    const master = latch(nand(notD, notD), nand(clk, clk));
+    const out = latch(master, clk);
+    nand(out, out, back);
+    const release = comp("switch");
+    const netlist = new Netlist({
+      netCount: count,
+      transistors,
+      drivers: [
+        { net: 0, comp: comp("switch", 0, true) },
+        { net: 1, comp: comp("switch") },
+        { net: clk, comp: comp("clock") },
+        { net: reset, comp: release },
+      ],
+    });
+    const sim = new Simulation();
+    sim.netlist = netlist;
+    sim.values = netlist.blank();
+    sim.speed = "hz10";
+    return { sim, release, out };
+  }
+
+  it("un diviseur par deux piloté par l'horloge : la sortie change à chaque cycle", () => {
+    const { sim, release, out } = divider();
+    const cycle = () => {
+      for (let i = 0; i < 2; i++) sim.tick(100);
+      sim.tick(0); // propage le dernier front
+      return sim.values[out];
+    };
+    cycle();
+    cycle(); // remise à zéro maintenue pendant deux cycles
+    release.on = true;
+    const seen = [cycle(), cycle(), cycle(), cycle()];
+    expect(seen.every((v) => v === 0 || v === 1)).toBe(true);
+    expect(seen[1]).not.toBe(seen[0]);
+    expect(seen[2]).toBe(seen[0]);
+    expect(seen[3]).toBe(seen[1]);
+  });
+
+  it("à 10 Hz, une seconde de battements fait vingt fronts", () => {
+    const { sim } = divider();
+    let fronts = 0;
+    for (let i = 0; i < 26; i++) {
+      const before = sim.clock;
+      sim.tick(40);
+      if (sim.clock !== before) fronts++;
+    }
+    expect(fronts).toBeGreaterThanOrEqual(19);
+    expect(fronts).toBeLessThanOrEqual(21);
+  });
+
+  it("à la vitesse Max, la phase vue change d'un battement à l'autre", () => {
+    const { sim } = divider();
+    sim.speed = "max";
+    sim.tick(40);
+    for (let i = 0; i < 8; i++) {
+      const before = sim.clock;
+      sim.tick(40);
+      expect(sim.clock).not.toBe(before);
+    }
+  });
+
+  it("en pause rien ne bouge, un pas donne un seul front", () => {
+    const { sim } = divider();
+    sim.running = false;
+    for (let i = 0; i < 5; i++) sim.tick(1000);
+    expect(sim.clock).toBe(false);
+    sim.stepClock();
+    sim.tick(1000);
+    expect(sim.clock).toBe(true);
+  });
+
+  it("l'horloge attend que les fils soient stables", () => {
+    const { sim } = divider();
+    sim.speed = "slow";
+    sim.tick(1000); // les fils changent : pas de front, même après une longue attente
+    expect(sim.clock).toBe(false);
+    for (let i = 0; i < 40 && !sim.clock; i++) sim.tick(1000);
+    expect(sim.clock).toBe(true);
+  });
+
+  it("un composant à horloge posé deux fois suit la même phase", () => {
+    const inner = new Circuit();
+    inner.placeComp(0, 1, comp("clock"));
+    inner.layWire(0, 1, 2, 1);
+    inner.placeComp(2, 1, { ...comp("output"), name: "S" });
+    const foot: Footprint = { name: "H", w: 4, h: 2, pins: [{ name: "S", kind: "output", side: 1, offset: 1 }] };
+    const top = new Circuit();
+    for (const y of [0, 5]) top.placeComp(0, y, { ...comp("chip"), ref: "h", foot });
+    const sim = new Simulation();
+    sim.rebuild(top, () => inner);
+    const read = () => ["0,0:S", "0,5:S"].map((key) => sim.pin(key));
+    sim.running = false;
+    sim.tick();
+    expect(read()).toEqual([0, 0]);
+    sim.stepClock();
+    sim.tick();
+    expect(read()).toEqual([1, 1]);
+  });
+});
+
+describe("bus", () => {
+  const input = (value: bigint | number, bits = 8, name = "A"): Comp => ({ ...comp("input"), name, bits, value: BigInt(value) });
+  const display = (bits = 8, name = "S"): Comp => ({ ...comp("output"), name, bits });
+  const split = (bits = 8, dir: Side = 0): Comp => ({ ...comp("split", dir), bits, foot: splitterFootprint(dir, bits) });
+  const run = (c: Circuit, resolve?: (ref: string) => Circuit) => {
+    const sim = new Simulation();
+    sim.rebuild(c, resolve ?? (() => null));
+    sim.tick();
+    return sim;
+  };
+  /** Entrée, peigne, une piste par bit, peigne, afficheur. */
+  function through(bits: number, value: bigint) {
+    const c = new Circuit();
+    c.placeComp(0, 0, input(value, bits));
+    c.placeComp(3, 0, split(bits));
+    c.placeComp(7, 0, split(bits));
+    c.layWire(0, 0, 3, 0);
+    for (let bit = 0; bit < bits; bit++) c.layWire(3, bit + 1, 7, bit + 1);
+    c.layWire(7, 0, 10, 0);
+    c.placeComp(10, 0, display(bits));
+    return c;
+  }
+
+  it("le peigne tient dans une colonne et tourne dans les quatre sens", () => {
+    const at = (dir: Side) => splitterFootprint(dir, 3).pins.map((p) => `${p.name}@${p.side === 0 ? "x" : "y"}${p.offset}`);
+    expect(splitterFootprint(0, 3)).toMatchObject({ w: 0, h: 3 });
+    expect(splitterFootprint(1, 3)).toMatchObject({ w: 3, h: 0 });
+    expect(at(0)).toEqual(["0@y1", "1@y2", "2@y3", "bus@y0"]);
+    expect(at(1)).toEqual(["0@x2", "1@x1", "2@x0", "bus@x3"]);
+    expect(at(2)).toEqual(["0@y2", "1@y1", "2@y0", "bus@y3"]);
+    expect(at(3)).toEqual(["0@x1", "1@x2", "2@x3", "bus@x0"]);
+  });
+
+  for (const bits of [2, 16, 64, 256]) {
+    it(`${bits} bits : le nombre traverse deux peignes, bit de poids fort compris`, () => {
+      const value = (1n << BigInt(bits - 1)) | 1n;
+      const c = through(bits, value);
+      const saved = c.serialize();
+      const back = Circuit.parse(JSON.parse(JSON.stringify(saved)))!;
+      expect(back.serialize()).toEqual(saved);
+      const sim = run(back);
+      expect(sim.bus("10,0")).toBe(value);
+      expect(sim.netlist.clashes.size).toBe(0);
+      expect(sim.edge(`4,${bits},h`)).toBe(1);
+    });
+  }
+
+  it("à plat : des interrupteurs rassemblés par un peigne font un nombre", () => {
+    const c = new Circuit();
+    c.placeComp(4, 0, split(4));
+    for (let bit = 0; bit < 4; bit++) {
+      c.placeComp(0, bit + 1, comp("switch", 0, bit === 0 || bit === 2));
+      c.layWire(0, bit + 1, 4, bit + 1);
+    }
+    c.layWire(4, 0, 8, 0);
+    c.placeComp(8, 0, display(4));
+    expect(run(c).bus("8,0")).toBe(5n);
+  });
+
+  it("une piste simple ou une autre largeur sur un bus reste débranchée et se signale", () => {
+    for (const other of [comp("switch"), input(0, 4, "B")]) {
+      const c = new Circuit();
+      c.placeComp(0, 0, input(255));
+      c.placeComp(4, 0, display());
+      c.layWire(0, 0, 4, 0);
+      c.layWire(2, 0, 2, 2);
+      c.placeComp(2, 2, other);
+      const sim = run(c);
+      expect(sim.bus("4,0")).toBe(255n);
+      expect(sim.halted).toBe(false);
+      expect(sim.netlist.clashes.size).toBeGreaterThan(0);
+    }
+  });
+
+  it("élargir un peigne garde les pistes dont le bit ne bouge pas, le tourner les débranche", () => {
+    const c = through(4, 9n);
+    expect(c.reshape("3,0", 0, 6)).toBe(true);
+    expect(c.wires.has("3,1,h")).toBe(true);
+    // Couché, il buterait dans le second peigne : il reste debout.
+    expect(c.rotateComp("3,0")).toBe(false);
+    c.comps.delete("7,0");
+    expect(c.rotateComp("3,0")).toBe(true);
+    expect(c.comps.get("3,0")!.foot).toMatchObject({ w: 6, h: 0 });
+    expect(c.wires.has("3,1,h")).toBe(false);
+  });
+
+  it("un peigne refuse de s'élargir sur un autre bloc", () => {
+    const c = new Circuit();
+    c.placeComp(0, 0, split(4));
+    c.placeComp(0, 8, split(4));
+    expect(c.reshape("0,0", 0, 16)).toBe(false);
+    expect(c.comps.get("0,0")!.bits).toBe(4);
+  });
+
+  it("la première forme des blocs 8 bits est relue", () => {
+    const old = { wires: [], points: [], comps: [["0,0", "input", 0, false, "A", 173], ["5,0", "split", 0, false]] };
+    const c = Circuit.parse(old)!;
+    expect(c.comps.get("0,0")).toMatchObject({ bits: 8, value: 173n });
+    expect(c.comps.get("5,0")).toMatchObject({ bits: 8 });
   });
 });

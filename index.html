@@ -296,6 +296,40 @@
         pointer-events: none;
       }
 
+      /* Barre de l'horloge : sur le même axe, au-dessus de la barre d'outils. */
+      #clock {
+        left: 50%;
+        bottom: calc(var(--edge) + var(--bar) + 8px);
+        transform: translateX(-50%);
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        height: var(--bar);
+        padding: 4px;
+      }
+      #bits-control {
+        display: contents;
+      }
+      #bits-control label {
+        padding: 0 8px;
+      }
+      #bits {
+        box-sizing: border-box;
+        width: 64px;
+        height: var(--control);
+        padding: 0 8px;
+        border: 1px solid var(--line);
+        border-radius: var(--radius-control);
+        background: var(--bg);
+        font: var(--mono);
+        user-select: text;
+        -webkit-user-select: text;
+      }
+      #clock-run {
+        min-width: 80px;
+      }
+
       /* Barre d'outils : au milieu, 32 par bouton. */
       .toolbar {
         left: 50%;
@@ -458,6 +492,16 @@
     <div id="ghost" hidden></div>
     <p id="status" role="status"></p>
     <input id="rename" aria-label="Nom de la broche" spellcheck="false" hidden />
+    <div id="clock" class="panel" hidden aria-label="Horloge">
+      <span id="bits-control"><label for="bits">Bits</label><input id="bits" type="number" hidden /><span class="divider"></span></span>
+      <button id="clock-run" class="control">Pause</button>
+      <button id="clock-step" class="control">Pas</button>
+      <span class="divider"></span>
+      <button data-speed="slow" class="control" aria-pressed="false">Lent</button>
+      <button data-speed="hz1" class="control" aria-pressed="false">1 Hz</button>
+      <button data-speed="hz10" class="control" aria-pressed="false">10 Hz</button>
+      <button data-speed="max" class="control" aria-pressed="false">Max</button>
+    </div>
     <div class="toolbar">
       <button class="control" data-tool="select" aria-pressed="false" aria-label="Sélection" data-tip="Sélection">
         <svg viewBox="0 0 24 24"><path d="M5 4l14 6-6 2-2 6z" stroke-linejoin="round" /></svg>
@@ -510,6 +554,18 @@
           <circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none" />
         </svg>
       </button>
+      <button class="control" data-tool="clock" aria-pressed="false" aria-label="Horloge" data-tip="Horloge">
+        <svg viewBox="0 0 24 24"><path d="M3 17V7h6v10h6V7h6v10" stroke-linejoin="round" /></svg>
+      </button>
+      <button class="control" data-tool="split" aria-pressed="false" aria-label="Répartiteur" data-tip="Répartiteur de bus (R pour tourner)">
+        <svg viewBox="0 0 24 24"><path d="M12 3v18M5 9h14M5 14h14M5 19h14" /></svg>
+      </button>
+      <button class="control" data-tool="busin" aria-pressed="false" aria-label="Entrée de bus" data-tip="Entrée de bus (double clic : valeur)">
+        <svg viewBox="0 0 24 24"><path d="M3 5h12l6 7-6 7H3z" stroke-linejoin="round" /><path d="M8 9h4v3H8v3h4" /></svg>
+      </button>
+      <button class="control" data-tool="busout" aria-pressed="false" aria-label="Afficheur de bus" data-tip="Afficheur de bus">
+        <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="6" /><path d="M10 9h4v6h-4zM10 12h4" /></svg>
+      </button>
       <span class="divider"></span>
       <button class="control" id="export" aria-label="Exporter" data-tip="Exporter le projet">
         <svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" stroke-linejoin="round" /></svg>
@@ -528,9 +584,11 @@
       <li><kbd>⇧ Glisser</kbd>Sélectionner une zone</li>
       <li><kbd>Clic droit</kbd>Arrêter la pose, effacer</li>
       <li><kbd>R</kbd>Tourner</li>
-      <li><kbd>Double clic</kbd>Ouvrir, renommer une broche</li>
+      <li><kbd>P</kbd>Pause ou lecture de l'horloge</li>
+      <li><kbd>N</kbd>Horloge pas à pas</li>
+      <li><kbd>Double clic</kbd>Ouvrir, renommer une broche, saisir un nombre</li>
       <li><kbd>Suppr</kbd>Supprimer la sélection</li>
-      <li><kbd>Échap</kbd>Arrêter, désélectionner</li>
+      <li><kbd>Échap</kbd>Revenir à la sélection</li>
       <li><kbd>⌘/Ctrl Z</kbd>Annuler</li>
       <li><kbd>⌘/Ctrl ⇧ Z</kbd>Rétablir</li>
       <li><kbd>⌘/Ctrl C V</kbd>Copier, coller</li>

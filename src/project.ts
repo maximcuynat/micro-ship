@@ -72,8 +72,8 @@ const uses = (component: Component): string[] =>
 /** Les Inputs et Outputs d'un composant, de haut en bas puis de gauche à droite. */
 function portsOf(component: Component) {
   return component.circuit.comps
-    .flatMap(([key, kind, , , name]) =>
-      (kind === "input" || kind === "output") && name ? [{ name, kind, ...parseVertex(key) }] : [],
+    .flatMap(([key, kind, , , name, , bits]) =>
+      (kind === "input" || kind === "output") && name ? [{ name, kind, bits, ...parseVertex(key) }] : [],
     )
     .sort((a, b) => a.y - b.y || a.x - b.x);
 }
@@ -93,9 +93,11 @@ export function footprint(component: Component): Footprint {
   const length = (side: Side) => (side === 0 || side === 2 ? w : h);
   const taken = new Set<string>();
   const pins = new Map<string, Pin>();
+  const widths = new Map(ports.map((port) => [port.name, port.bits]));
   const put = (name: string, kind: Pin["kind"], side: Side, offset: number) => {
     taken.add(`${side}:${offset}`);
-    pins.set(name, { name, kind, side, offset });
+    const bits = widths.get(name);
+    pins.set(name, { name, kind, side, offset, ...(bits && { bits }) });
   };
 
   for (const { name, kind } of ports) {
@@ -323,9 +325,10 @@ export class Project {
       item.id = ids.get(item.id)!;
       item.parent = item.parent === null ? folder.id : ids.get(item.parent)!;
       if (item.type === "component") {
-        item.circuit.comps = item.circuit.comps.map(([key, kind, dir, on, name]) =>
-          kind === "chip" ? [key, kind, dir, on, ids.get(name ?? "")] : [key, kind, dir, on, name],
-        );
+        item.circuit.comps = item.circuit.comps.map((entry) => {
+          const [key, kind, dir, on, ref] = entry;
+          return kind === "chip" ? [key, kind, dir, on, ids.get(ref ?? "")] : entry;
+        });
       }
       this.items.push(item);
     }

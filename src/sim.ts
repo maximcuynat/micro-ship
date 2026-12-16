@@ -56,6 +56,27 @@ export const hasError = (values: readonly Value[]) => values.includes("error");
 export const sameValues = (a: readonly Value[], b: readonly Value[]) =>
   a.length === b.length && a.every((value, index) => value === b[index]);
 
+/** Ce qu'un bloc impose à son fil : l'horloge suit la phase commune, les autres leur état. */
+const imposes = ({ comp, bit }: { comp: Comp; bit?: number }, clock: boolean) =>
+  comp.kind === "clock" ? clock : comp.bits ? (((comp.value ?? 0n) >> BigInt(bit ?? 0)) & 1n) === 1n : comp.on;
+
+/** Pas au plus par battement. Impair : un montage qui oscille continue de clignoter à l'écran. */
+const MAX_STEPS = 501;
+/** Temps de calcul au plus par battement, en millisecondes. */
+const TIME_BUDGET_MS = 10;
+
+/** Fronts au plus par battement, à la vitesse Max. */
+const MAX_FRONTS = 21;
+
+/** `steps` : pas de simulation par battement. `hold` : durée au moins d'un demi-cycle d'horloge, en ms. */
+export const SPEEDS = {
+  slow: { steps: 1, hold: 500 },
+  hz1: { steps: MAX_STEPS, hold: 500 },
+  hz10: { steps: MAX_STEPS, hold: 50 },
+  max: { steps: MAX_STEPS * 20, hold: 0 },
+} as const;
+export type Speed = keyof typeof SPEEDS;
+
 /** Donne le circuit intérieur d'un composant. */
 export type Resolve = (ref: string) => Circuit | null;
 
@@ -70,10 +91,14 @@ export class Netlist {
   /** Fil des éléments à l'intérieur des composants posés, pour retrouver leur valeur. */
   netOfInner = new Map<string, number>();
   /** Ce qui impose une valeur : interrupteurs, poussoirs, inputs. */
-  drivers: { net: number; comp: Comp }[] = [];
+  drivers: { net: number; comp: Comp; bit?: number }[] = [];
+  /** Les fils de chaque piste de bus, bloc ou broche de bus, bit 0 en premier. */
+  netOfBus = new Map<string, number[]>();
+  /** Pistes de bus que touche aussi quelque chose d'une autre largeur, resté débranché. */
+  clashes = new Set<string>();
   transistors: { kind: "nmos" | "pmos"; gate: number; a: number; b: number; key?: string }[] = [];
   /** Points à dessiner : jonctions en T et points posés. */
-  dots: { x: number; y: number; net: number }[] = [];
+  dots: { x: number; y: number; net: number; wide?: boolean }[] = [];
 
   constructor(init: Partial<Netlist> = {}) {
     Object.assign(this, init);
@@ -85,7 +110,7 @@ export class Netlist {
   }
 
   /** Un pas de simulation : les transistors lisent leur grille dans `prev`, puis chaque fil prend sa valeur. */
-  step(prev: readonly Value[]): Value[] {
+  step(prev: readonly Value[], clock = false): Value[] {
     const count = this.netCount;
     // Tableaux d'entiers : ce pas tourne toutes les 40 ms.
     const parent = new Int32Array(count);
@@ -99,7 +124,7 @@ export class Netlist {
     }
     // Par racine : bit 1 si un 0 arrive, bit 2 si un 1 arrive.
     const seen = new Uint8Array(count);
-    for (const { net, comp } of this.drivers) seen[find(net)]! |= comp.on ? 2 : 1;
+    for (const driver of this.drivers) seen[find(driver.net)]! |= imposes(driver, clock) ? 2 : 1;
     const values = new Array<Value>(count);
     for (let net = 0; net < count; net++) {
       const bits = seen[find(net)];
@@ -109,10 +134,10 @@ export class Netlist {
   }
 
   /** Avance jusqu'à ce que plus rien ne change, qu'une erreur apparaisse, ou que la limite de pas soit atteinte. */
-  settle(start: readonly Value[], maxSteps = 100): Value[] {
+  settle(start: readonly Value[], maxSteps = 100, clock = false): Value[] {
     let values = [...start];
     for (let i = 0; i < maxSteps; i++) {
-      const next = this.step(values);
+      const next = this.step(values, clock);
       if (sameValues(next, values)) break;
       values = next;
       if (hasError(values)) break;
@@ -124,8 +149,8 @@ export class Netlist {
    * Un battement de la simulation en cours : avance d'un pas et dit s'il faut s'arrêter.
    * Un court-circuit arrête la simulation, même quand rien d'autre n'a changé.
    */
-  advance(values: readonly Value[]) {
-    const next = this.step(values);
+  advance(values: readonly Value[], clock = false) {
+    const next = this.step(values, clock);
     return { values: next, changed: !sameValues(next, values), halted: hasError(next) };
   }
 
@@ -133,12 +158,12 @@ export class Netlist {
    * Sens du courant dans chaque transistor, pour l'animation : 1 de a vers b, -1 de b vers a,
    * 0 s'il n'y a rien à montrer. Un 1 part de ce qui l'impose, un 0 y retourne.
    */
-  flows(values: readonly Value[]): (-1 | 0 | 1)[] {
+  flows(values: readonly Value[], clock = false): (-1 | 0 | 1)[] {
     const on = this.transistors.filter((t) => conducts(t.kind, values[t.gate] ?? null));
     /** Nombre de transistors traversés depuis ce qui impose `level`. */
     const distances = (level: 0 | 1) => {
       const dist = new Map<number, number>();
-      let front = this.drivers.filter(({ comp }) => (comp.on ? 1 : 0) === level).map(({ net }) => net);
+      let front = this.drivers.filter((driver) => (imposes(driver, clock) ? 1 : 0) === level).map(({ net }) => net);
       for (let d = 0; front.length > 0; d++) {
         const next: number[] = [];
         for (const net of front) {
@@ -175,6 +200,12 @@ export class Netlist {
         const old = this[names].get(name);
         if (old !== undefined) next[net] ??= values[old] ?? null;
       }
+    }
+    for (const [name, nets] of after.netOfBus) {
+      const old = this.netOfBus.get(name);
+      nets.forEach((net, bit) => {
+        if (old) next[net] ??= values[old[bit]!] ?? null;
+      });
     }
     return next;
   }
@@ -258,17 +289,50 @@ export class Netlist {
         compiled.set(comp.ref, child);
       }
       if (!child) continue;
-      const { circuit, netlist } = child;
+      const { netlist } = child;
       inner.push({ key, netlist });
+    }
+
+    // Ce qui porte plusieurs bits fait de toute sa piste un bus, de la plus grande largeur
+    // présente ; ce qui a une autre largeur n'y entre pas.
+    const widthOf = new Map<string, number>(stubs.map((id) => [id, 1]));
+    for (const [key, comp] of c.comps) {
+      if (comp.foot) for (const pin of comp.foot.pins) widthOf.set(`pin:${key}:${pin.name}`, pin.bits ?? 1);
+      else if (!isTransistor(comp)) widthOf.set(`at:${key}`, comp.bits ?? 1);
+    }
+    const buses = new Map<string, number>();
+    for (const [id, width] of widthOf) {
+      const root = groups.find(id);
+      if (width > 1) buses.set(root, Math.max(width, buses.get(root) ?? 0));
+    }
+    const isBus = (id: string) => buses.has(groups.find(id));
+    /** Le fil du bit `bit` d'un élément : le même pour tous les bits hors d'un bus. */
+    const wireOf = (id: string, bit = 0): string => {
+      const root = groups.find(id);
+      const width = buses.get(root);
+      if (width === undefined) return root;
+      // Un élément d'une autre largeur reste débranché, bit par bit. Une piste prend celle du bus.
+      return (widthOf.get(id) ?? width) === width ? `${root}#${bit}` : `lone:${id}#${bit}`;
+    };
+    const links = new Groups<string>();
+    const range = (count: number) => [...Array(count).keys()];
+    for (const { key, netlist: sub } of inner) {
+      const circuit = compiled.get(c.comps.get(key)!.ref!)!.circuit;
       for (const [innerKey, port] of circuit.comps) {
         if (!isPort(port)) continue;
-        groups.union(`pin:${key}:${port.name}`, `in:${key}:${netlist.netOfComp.get(innerKey)}`);
+        const pin = `pin:${key}:${port.name}`;
+        const nets = port.bits ? (sub.netOfBus.get(innerKey) ?? []) : [sub.netOfComp.get(innerKey)!];
+        nets.forEach((net, bit) => links.union(wireOf(pin, bit), `in:${key}:${net}`));
       }
+    }
+    for (const [key, comp] of c.comps) {
+      if (comp.kind !== "split") continue;
+      for (const bit of range(comp.bits!)) links.union(wireOf(`pin:${key}:bus`, bit), wireOf(`pin:${key}:${bit}`));
     }
 
     const netOfRoot = new Map<string, number>();
-    const netOf = (id: string): number => {
-      const root = groups.find(id);
+    const netOf = (id: string, bit = 0): number => {
+      const root = links.find(wireOf(id, bit));
       let net = netOfRoot.get(root);
       if (net === undefined) {
         net = netOfRoot.size;
@@ -278,21 +342,44 @@ export class Netlist {
     };
 
     const netlist = new Netlist();
-    for (const key of c.wires) netlist.netOfEdge.set(key, netOf(key));
+    const busOf = (id: string, width: number) => range(width).map((bit) => netOf(id, bit));
+    for (const key of c.wires) {
+      const width = buses.get(groups.find(key));
+      if (width) netlist.netOfBus.set(key, busOf(key, width));
+      else netlist.netOfEdge.set(key, netOf(key));
+    }
+    // Un bus que touche quelque chose d'une autre largeur : on le signale.
+    const clashing = new Set<string>();
+    for (const [id, width] of widthOf) {
+      const root = groups.find(id);
+      if (buses.has(root) && buses.get(root) !== width) clashing.add(root);
+    }
+    if (clashing.size > 0) for (const key of c.wires) if (clashing.has(groups.find(key))) netlist.clashes.add(key);
     for (const key of stubs) netlist.netOfEdge.set(key, netOf(key));
     for (const [key, comp] of c.comps) {
       const { x, y } = parseVertex(key);
-      if (comp.kind === "chip") {
-        for (const pin of comp.foot?.pins ?? []) netlist.netOfPin.set(`${key}:${pin.name}`, netOf(`pin:${key}:${pin.name}`));
+      if (comp.foot) {
+        for (const pin of comp.foot.pins) {
+          const name = `${key}:${pin.name}`;
+          if (pin.bits) netlist.netOfBus.set(name, busOf(`pin:${name}`, pin.bits));
+          else netlist.netOfPin.set(name, netOf(`pin:${name}`));
+        }
       } else if (comp.kind === "nmos" || comp.kind === "pmos") {
         const pin = (side: typeof comp.dir) => netOf(edgeKey(x, y, x + DX[side], y + DY[side]));
         const channel = quarterTurn(comp.dir);
         netlist.transistors.push({ key, kind: comp.kind, gate: pin(comp.dir), a: pin(channel), b: pin(opposite(channel)) });
       } else {
-        const net = netOf(`at:${key}`);
-        netlist.netOfComp.set(key, net);
         // Dans un composant posé, les Inputs sont de simples broches : ils n'imposent rien.
-        if (comp.kind !== "output" && !(comp.kind === "input" && open.length > 0)) netlist.drivers.push({ net, comp });
+        const drives = comp.kind !== "output" && !(comp.kind === "input" && open.length > 0);
+        if (comp.bits) {
+          const nets = busOf(`at:${key}`, comp.bits);
+          netlist.netOfBus.set(key, nets);
+          if (drives) netlist.drivers.push(...nets.map((net, bit) => ({ net, comp, bit })));
+        } else {
+          const net = netOf(`at:${key}`);
+          netlist.netOfComp.set(key, net);
+          if (drives) netlist.drivers.push({ net, comp });
+        }
       }
     }
     for (const { key, netlist: sub } of inner) {
@@ -300,13 +387,14 @@ export class Netlist {
       for (const names of [sub.netOfEdge, sub.netOfComp, sub.netOfInner]) {
         for (const [name, net] of names) netlist.netOfInner.set(`${key}/${name}`, outer(net));
       }
-      netlist.drivers.push(...sub.drivers.map(({ net, comp }) => ({ net: outer(net), comp })));
+      for (const [name, nets] of sub.netOfBus) nets.forEach((net, bit) => netlist.netOfInner.set(`${key}/${name}#${bit}`, outer(net)));
+      netlist.drivers.push(...sub.drivers.map((driver) => ({ ...driver, net: outer(driver.net) })));
       // Sans clé : ces transistors ne sont pas dessinés ici.
       netlist.transistors.push(
         ...sub.transistors.map(({ kind, gate, a, b }) => ({ kind, gate: outer(gate), a: outer(a), b: outer(b) })),
       );
     }
-    for (const { x, y, id } of dotAt) netlist.dots.push({ x, y, net: netOf(id) });
+    for (const { x, y, id } of dotAt) netlist.dots.push({ x, y, net: netOf(id), ...(isBus(id) && { wide: true }) });
     netlist.netCount = netOfRoot.size;
     return netlist;
   }
@@ -318,6 +406,26 @@ export class Simulation {
   values: Value[] = [];
   /** Un court-circuit arrête la simulation jusqu'à la prochaine modification ou bascule. */
   halted = false;
+  /** La phase de l'horloge, commune à tous les blocs Horloge. Jamais enregistrée. */
+  clock = false;
+  running = true;
+  speed: Speed = "hz1";
+  /** Temps écoulé depuis le dernier front, et pas faits sans que les fils se stabilisent. */
+  private waited = 0;
+  private busy = 0;
+
+  get hasClock(): boolean {
+    return this.netlist.drivers.some(({ comp }) => comp.kind === "clock");
+  }
+
+  /** Pas à pas : un front d'horloge, qui se propage ensuite au fil des battements. */
+  stepClock() {
+    if (this.halted) return;
+    this.running = false;
+    this.clock = !this.clock;
+    this.waited = 0;
+    this.busy = 0;
+  }
 
   /**
    * Le circuit a changé : on recalcule les fils. Ce qui n'a pas bougé garde sa valeur,
@@ -327,16 +435,48 @@ export class Simulation {
     const before = this.netlist;
     this.netlist = Netlist.build(circuit, resolve);
     this.values = keep ? before.carry(this.values, this.netlist) : this.netlist.blank();
+    if (!keep) this.clock = false;
+    this.waited = 0;
+    this.busy = 0;
     this.halted = false;
   }
 
-  /** Un battement toutes les 40 ms. Renvoie vrai s'il faut redessiner. */
-  tick(): boolean {
+  /**
+   * Un battement toutes les 40 ms : fait avancer les fils, et l'horloge une fois qu'ils sont
+   * stables. L'horloge n'est donc jamais plus rapide que le circuit. Renvoie vrai s'il faut redessiner.
+   */
+  tick(elapsed = 40): boolean {
     if (this.halted) return false;
-    const result = this.netlist.advance(this.values);
-    if (result.changed || result.halted) this.values = result.values;
-    this.halted = result.halted;
-    return result.changed || result.halted;
+    const { steps, hold } = SPEEDS[this.speed];
+    const ticking = this.running && this.hasClock;
+    const deadline = performance.now() + TIME_BUDGET_MS;
+    let redraw = false;
+    // Toujours un nombre impair de fronts par battement quand il y en a plusieurs : avec un nombre
+    // pair, chaque dessin montrerait la même phase et l'horloge paraîtrait arrêtée.
+    let fronts = 0;
+    this.waited += elapsed;
+    for (let i = 0; i < steps; i++) {
+      const result = this.netlist.advance(this.values, this.clock);
+      if (result.changed || result.halted) {
+        this.values = result.values;
+        redraw = true;
+      }
+      this.halted = result.halted;
+      if (this.halted) break;
+      this.busy = result.changed ? this.busy + 1 : 0;
+      // Un montage qui oscille sans fin ne doit pas figer l'horloge.
+      const settled = !result.changed || this.busy > MAX_STEPS * 4;
+      if (settled && ticking && this.waited >= hold && fronts < MAX_FRONTS) {
+        fronts++;
+        this.clock = !this.clock;
+        // Le reste est gardé : la fréquence reste juste même si le battement ne tombe pas pile.
+        this.waited = Math.max(0, Math.min(this.waited - hold, hold - 1));
+        this.busy = 0;
+        redraw = true;
+      } else if (!result.changed) break;
+      if ((fronts === 0 || fronts % 2 === 1) && performance.now() > deadline) break;
+    }
+    return redraw;
   }
 
   /** Relance une simulation arrêtée, sans effacer les valeurs. */
@@ -349,5 +489,12 @@ export class Simulation {
   }
   edge = (key: string): Value => this.value(this.netlist.netOfEdge.get(key));
   comp = (key: string): Value => this.value(this.netlist.netOfComp.get(key));
+  /** Le nombre porté par un bus, null s'il manque un bit, "error" en court-circuit. */
+  bus(key: string): bigint | null | "error" {
+    const values = (this.netlist.netOfBus.get(key) ?? []).map((net) => this.value(net));
+    if (values.includes("error")) return "error";
+    if (values.length === 0 || values.includes(null)) return null;
+    return values.reduce<bigint>((sum, value, bit) => (value === 1 ? sum | (1n << BigInt(bit)) : sum), 0n);
+  }
   pin = (key: string): Value => this.value(this.netlist.netOfPin.get(key));
 }

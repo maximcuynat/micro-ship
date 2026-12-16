@@ -18,7 +18,7 @@ export const DY = [-1, 0, 1, 0] as const;
 export const opposite = (side: Side): Side => ((side + 2) % 4) as Side;
 export const quarterTurn = (side: Side): Side => ((side + 1) % 4) as Side;
 
-export const KINDS = ["nmos", "pmos", "switch", "button", "input", "output", "chip"] as const;
+export const KINDS = ["nmos", "pmos", "switch", "button", "input", "output", "clock", "split", "chip"] as const;
 export type Kind = (typeof KINDS)[number];
 /** Les blocs qu'un outil de la barre peut poser. Un composant se glisse depuis l'arborescence. */
 export const TOOL_KINDS = KINDS.filter((kind): kind is Exclude<Kind, "chip"> => kind !== "chip");
@@ -29,6 +29,8 @@ export interface Pin {
   side: Side;
   /** Distance au coin haut-gauche le long du côté, en cases (les coins sont exclus). */
   offset: number;
+  /** Broche de bus : son nombre de bits. Absent : un seul. */
+  bits?: number;
 }
 
 /** La forme d'un composant vu de dehors. */
@@ -50,12 +52,39 @@ export interface Comp {
   on: boolean;
   /** Nom de la broche (input et output uniquement), unique dans le circuit. */
   name?: string;
+  /** Répartiteur, input ou output de bus : le nombre de bits. Une piste qui le touche devient un bus. */
+  bits?: number;
+  /** Nombre porté par un input de bus. */
+  value?: bigint;
   /** Composant posé : identifiant de sa définition, et sa forme au moment de la lecture. */
   ref?: string;
   foot?: Footprint;
 }
 
 export const NAME_MAX = 8;
+export const BUS_MIN = 2;
+export const BUS_MAX = 256;
+/** Largeur d'un bloc de bus posé sans réglage, et celle des premiers enregistrements. */
+export const BUS_DEFAULT = 8;
+export const clampBits = (bits: number) => Math.min(BUS_MAX, Math.max(BUS_MIN, Math.round(bits) || BUS_DEFAULT));
+/** Le nombre ramené sur `bits` bits. */
+export const maskValue = (value: bigint, bits: number) => BigInt.asUintN(bits, value);
+
+/**
+ * Le répartiteur sépare un bus en pistes, ou les rassemble : un peigne d'une seule colonne.
+ * Le bus entre à un bout, puis il y a une piste par case, à prendre d'un côté ou de l'autre,
+ * le bit 0 près du bus. `dir` est le côté où entre le bus.
+ */
+export function splitterFootprint(dir: Side, bits = BUS_DEFAULT): Footprint {
+  const upright = dir === 0 || dir === 2;
+  const busFirst = dir === 0 || dir === 3;
+  const side: Side = upright ? 3 : 0;
+  const at = (step: number) => (busFirst ? step : bits - step);
+  const pins: Pin[] = Array.from({ length: bits }, (_, bit) => ({ name: String(bit), kind: "output", side, offset: at(bit + 1) }));
+  pins.push({ name: "bus", kind: "input", side, offset: at(0), bits });
+  return { name: "", w: upright ? 0 : bits, h: upright ? bits : 0, pins };
+}
+
 export const isPort = (comp: Comp | undefined): boolean => comp?.kind === "input" || comp?.kind === "output";
 
 
@@ -174,7 +203,11 @@ export interface Clip {
 export interface Saved {
   version: 2;
   wires: string[];
-  comps: [string, Kind, Side, boolean, string?][];
+  /**
+   * La cinquième valeur est le nom d'un input ou output, le composant posé, ou la largeur d'un
+   * répartiteur. Un input ou output de bus ajoute son nombre (en texte) puis sa largeur.
+   */
+  comps: [string, Kind, Side, boolean, string?, string?, number?][];
   points: string[];
 }
 
@@ -367,13 +400,43 @@ export class Circuit {
   }
 
   /** Tourne un transistor d'un quart de tour, sur place. Un T sur lequel arrive une broche reste relié. */
-  rotateComp(key: string) {
+  /** Renvoie faux si le bloc ne peut pas tourner : rien à tourner, ou pas la place. */
+  rotateComp(key: string): boolean {
     const comp = this.comps.get(key);
-    if (!comp || !isTransistor(comp)) return;
+    if (comp?.kind === "split") {
+      return this.reshape(key, quarterTurn(comp.dir), comp.bits!);
+    }
+    if (!comp || !isTransistor(comp)) return false;
     const { x, y } = parseVertex(key);
     this.keepingJoins(neighbours(x, y), () => {
       comp.dir = quarterTurn(comp.dir);
     });
+    return true;
+  }
+
+  /**
+   * Change l'orientation ou la largeur d'un répartiteur. Les pistes dont la broche change de place
+   * sont débranchées. Refusé si la nouvelle forme n'a pas la place.
+   */
+  reshape(key: string, dir: Side, bits: number): boolean {
+    const comp = this.comps.get(key);
+    if (comp?.kind !== "split") return false;
+    const { x, y } = parseVertex(key);
+    const next: Comp = { ...comp, dir, bits, foot: splitterFootprint(dir, bits) };
+    if (this.overlapping(x, y, next).some((other) => other !== key)) return false;
+    const places = (foot: Footprint) =>
+      new Map(foot.pins.map((pin) => {
+        const at = pinPosition(x, y, foot, pin);
+        return [vertexKey(at.x, at.y), pin.name];
+      }));
+    const after = places(next.foot!);
+    const moved = new Set([...places(comp.foot!)].flatMap(([vertex, name]) => (after.get(vertex) === name ? [] : [vertex])));
+    for (const wire of this.wires) {
+      const { x0, y0, x1, y1 } = wireEnds(wire);
+      if (moved.has(vertexKey(x0, y0)) || moved.has(vertexKey(x1, y1))) this.wires.delete(wire);
+    }
+    this.putComp(x, y, next);
+    return true;
   }
 
   /** Ajoute un point de jonction. Refusé sur le centre d'un transistor. */
@@ -497,7 +560,10 @@ export class Circuit {
         .map(([key, comp]) => {
           const on = (comp.kind === "switch" || comp.kind === "input") && comp.on;
           if (comp.kind === "chip") return [key, comp.kind, comp.dir, on, comp.ref];
-          return isPort(comp) ? [key, comp.kind, comp.dir, on, comp.name] : [key, comp.kind, comp.dir, on];
+          if (comp.kind === "split") return [key, comp.kind, comp.dir, on, String(comp.bits)];
+          if (!isPort(comp)) return [key, comp.kind, comp.dir, on];
+          if (!comp.bits) return [key, comp.kind, comp.dir, on, comp.name];
+          return [key, comp.kind, comp.dir, false, comp.name, String(comp.value ?? 0n), comp.bits];
         }),
       points: [...this.points].sort(),
     };
@@ -611,7 +677,7 @@ export class Circuit {
     if (Array.isArray(record.comps)) {
       for (const entry of record.comps) {
         if (!Array.isArray(entry)) continue;
-        let [key, kind, dir, on, name] = entry as unknown[];
+        let [key, kind, dir, on, name, value, bits] = entry as unknown[];
         // Les anciens blocs « toujours 1 » et « toujours 0 » deviennent des interrupteurs.
         if (kind === "source" || kind === "ground") [kind, on] = ["switch", kind === "source"];
         if (!isVertex(key) || !isKind(kind) || !isSide(dir)) continue;
@@ -619,6 +685,17 @@ export class Circuit {
         // Un poussoir n'est enfoncé que le temps d'un clic : il est toujours relâché à la relecture.
         const comp: Comp = { kind, dir, on: (kind === "switch" || kind === "input") && on === true };
         if (isPort(comp) && typeof name === "string") comp.name = name.trim().slice(0, NAME_MAX);
+        if (isPort(comp) && (typeof value === "number" || typeof value === "string")) {
+          // Les premiers blocs de bus n'avaient pas de largeur et écrivaient un nombre : 8 bits.
+          const width = typeof bits === "number" ? clampBits(bits) : BUS_DEFAULT;
+          const number = /^\d{1,80}$/.test(String(value)) ? BigInt(value) : 0n;
+          Object.assign(comp, { on: false, bits: width, value: maskValue(number, width) });
+        }
+        if (kind === "split") {
+          const width = typeof name === "string" ? clampBits(Number(name)) : BUS_DEFAULT;
+          c.putComp(x, y, { ...comp, bits: width, foot: splitterFootprint(dir, width) }, false);
+          continue;
+        }
         if (kind === "chip") {
           // La forme est toujours relue de la définition. La relecture n'efface rien : si le
           // composant a grandi, ce qu'il recouvre désormais est conservé.

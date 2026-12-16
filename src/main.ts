@@ -2,7 +2,11 @@
 // Les règles du circuit sont dans model.ts, la simulation dans sim.ts.
 
 import {
+  BUS_DEFAULT,
+  BUS_MAX,
+  BUS_MIN,
   Circuit,
+  clampBits,
   type Clip,
   type Comp,
   DX,
@@ -13,6 +17,7 @@ import {
   type Hit,
   isPort,
   isTransistor,
+  maskValue,
   type Kind,
   NAME_MAX,
   parseVertex,
@@ -25,6 +30,7 @@ import {
   selectionSize,
   type Side,
   SIDES,
+  splitterFootprint,
   TOOL_KINDS,
   vertexKey,
   wireEnds,
@@ -36,11 +42,19 @@ import {
 } from "./project";
 import { createShapeEditor } from "./shape";
 import { createTree } from "./tree";
-import { conducts, Simulation, type Value } from "./sim";
+import { conducts, Simulation, type Speed, SPEEDS, type Value } from "./sim";
 
-type Tool = "select" | "wire" | "point" | Exclude<Kind, "chip">;
-const TOOLS: readonly Tool[] = ["select", "wire", "point", ...TOOL_KINDS];
+type Tool = "select" | "wire" | "point" | "busin" | "busout" | Exclude<Kind, "chip">;
+const TOOLS: readonly Tool[] = ["select", "wire", "point", "busin", "busout", ...TOOL_KINDS];
 const isTool = (value: unknown): value is Tool => (TOOLS as readonly unknown[]).includes(value);
+
+/** Le bloc que pose un outil. */
+function newComp(of: Exclude<Tool, "select" | "wire" | "point">, dir: Side): Comp {
+  if (of === "busin") return { kind: "input", dir, on: false, bits: nextBits, value: 0n };
+  if (of === "busout") return { kind: "output", dir, on: false, bits: nextBits };
+  if (of === "split") return { kind: of, dir, on: false, bits: nextBits, foot: splitterFootprint(dir, nextBits) };
+  return { kind: of, dir, on: false };
+}
 
 const COLOR = {
   background: "#12161c",
@@ -55,6 +69,16 @@ const COLOR = {
   raised: "#2a323d",
   moduleInk: "#ffffff",
 };
+
+const busColor = (value: bigint | null | "error") =>
+  value === "error" ? COLOR.error : value === null ? COLOR.floating : value === 0n ? COLOR.low : COLOR.high;
+
+/** En décimal jusqu'à 32 bits ; au-delà, la fin en hexadécimal. */
+function busText(value: bigint, bits: number) {
+  if (bits <= 32) return String(value);
+  const hex = value.toString(16).toUpperCase();
+  return hex.length <= 8 ? `0x${hex}` : `…${hex.slice(-8)}`;
+}
 
 const valueColor = (value: Value) =>
   value === 1 ? COLOR.high : value === 0 ? COLOR.low : value === "error" ? COLOR.error : COLOR.floating;
@@ -83,6 +107,8 @@ const sim = new Simulation();
 
 let tool: Tool = "wire";
 let nextDir: Side = 0;
+/** Largeur du prochain bloc de bus posé. */
+let nextBits = BUS_DEFAULT;
 /** Coin haut-gauche de la vue, en cases. */
 const cam = { x: -2, y: -2 };
 /** Pixels par case. */
@@ -131,8 +157,80 @@ const toolButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-tool
 function updateStatus() {
   statusEl.textContent = sim.halted
     ? "Court-circuit : simulation arrêtée. Corrige le fil en rouge pour la relancer."
-    : notice;
-  statusEl.dataset.error = String(sim.halted);
+    : sim.netlist.clashes.size > 0
+      ? "Deux largeurs différentes sur un même fil : passe par un répartiteur."
+      : notice;
+  statusEl.dataset.error = String(sim.halted || sim.netlist.clashes.size > 0);
+  updateClockBar();
+}
+
+// ---------- Horloge ----------
+
+const clockBar = document.querySelector<HTMLElement>("#clock")!;
+const runButton = document.querySelector<HTMLButtonElement>("#clock-run")!;
+const speedButtons = [...clockBar.querySelectorAll<HTMLButtonElement>("[data-speed]")];
+const clockOnly = [...clockBar.querySelectorAll<HTMLElement>(':scope > button:not([data-speed="slow"]), :scope > .divider')];
+const isSpeed = (value: unknown): value is Speed => typeof value === "string" && Object.hasOwn(SPEEDS, value);
+
+// ---------- Largeur des bus ----------
+
+const bitsField = document.querySelector<HTMLInputElement>("#bits")!;
+
+/** Les blocs de bus sélectionnés. */
+const selectedBuses = () => [...selection.comps].filter((key) => circuit.comps.get(key)?.bits);
+
+/** Le champ « Bits » apparaît avec un outil de bus, ou quand un bloc de bus est sélectionné. */
+function updateBitsField() {
+  const selected = selectedBuses();
+  const shown = view === "circuit" && (selected.length > 0 || tool === "split" || tool === "busin" || tool === "busout");
+  for (const element of bitsField.parentElement!.children) (element as HTMLElement).hidden = !shown;
+  if (document.activeElement !== bitsField) bitsField.value = String(circuit.comps.get(selected[0] ?? "")?.bits ?? nextBits);
+}
+
+/** Change la largeur des blocs sélectionnés, et celle des prochains posés. */
+function setBits(wanted: number) {
+  nextBits = clampBits(wanted);
+  let changed = false;
+  let refused = false;
+  for (const key of selectedBuses()) {
+    const comp = circuit.comps.get(key)!;
+    if (comp.bits === nextBits) continue;
+    if (comp.kind === "split") {
+      if (circuit.reshape(key, comp.dir, nextBits)) changed = true;
+      else refused = true;
+      continue;
+    }
+    comp.bits = nextBits;
+    if (comp.value !== undefined) comp.value = maskValue(comp.value, nextBits);
+    changed = true;
+  }
+  if (refused) flash("Pas assez de place pour cette largeur.");
+  if (changed) {
+    touch();
+    commit();
+  }
+  save();
+  draw();
+}
+
+function updateClockBar() {
+  clockBar.hidden = view !== "circuit";
+  updateBitsField();
+  runButton.textContent = sim.running ? "Pause" : "Lecture";
+  for (const button of speedButtons) button.setAttribute("aria-pressed", String(button.dataset.speed === sim.speed));
+  // Sans horloge, il ne reste que le ralenti, pour voir les signaux avancer d'étage en étage.
+  for (const element of clockOnly) element.hidden = !sim.hasClock;
+}
+
+function toggleClock() {
+  sim.running = !sim.running;
+  updateClockBar();
+}
+
+function stepClock() {
+  sim.stepClock();
+  updateClockBar();
+  draw();
 }
 
 function flash(message: string) {
@@ -189,7 +287,7 @@ function saveNow() {
   window.clearTimeout(saveTimer);
   sync();
   views[openId] = { ...cam, scale };
-  const data = { project: project.serialize(), open: openId, views, tool, nextDir };
+  const data = { project: project.serialize(), open: openId, views, tool, nextDir, speed: sim.speed, bits: nextBits };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   } catch {
@@ -238,6 +336,8 @@ function load() {
   restoreView();
   circuit.replaceWith(project.circuitOf(openId));
 
+  if (isSpeed(data.speed)) sim.speed = data.speed;
+  if (typeof data.bits === "number") nextBits = clampBits(data.bits);
   if (isTool(data.tool)) tool = data.tool;
   else if (data.tool === "transistor") tool = "nmos";
   const dir = data.nextDir ?? data.nextGate;
@@ -317,6 +417,7 @@ function showView(next: typeof view) {
   shapeView.hidden = view !== "shape";
   for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.dataset.view === view));
   titleEl.textContent = project.componentById(openId)?.name ?? "";
+  updateClockBar();
   if (view === "shape") {
     sync();
     shapeEditor.render();
@@ -441,7 +542,7 @@ function readFlows() {
   // Le dessin tourne à chaque image pendant l'animation : on ne recalcule qu'au changement.
   if (flowsOf?.values === sim.values && flowsOf.halted === sim.halted) return;
   flowsOf = { values: sim.values, halted: sim.halted };
-  const ways = sim.netlist.flows(sim.values);
+  const ways = sim.netlist.flows(sim.values, sim.clock);
   flows = new Map(
     sim.netlist.transistors.map(({ key, kind, gate }, i) => [
       key!,
@@ -571,6 +672,41 @@ function drawTransistor(x: number, y: number, comp: Comp, placed: boolean) {
   }
 }
 
+/** Demi-largeur à l'écran du boîtier d'un nombre : il s'élargit avec ses chiffres. */
+const busHalf = new WeakMap<Comp, number>();
+
+/** Un répartiteur : une barre, le bus à un bout, une broche numérotée par case. */
+function drawSplitter(x: number, y: number, foot: Footprint, placed: boolean) {
+  const s = scale;
+  ctx.lineCap = "round";
+  segment(toScreenX(x), toScreenY(y), toScreenX(x + foot.w), toScreenY(y + foot.h), COLOR.moduleInk, Math.max(3, s * 0.2));
+  const upright = foot.w === 0;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `500 ${Math.round(Math.max(9, s * 0.3))}px ui-monospace, "SF Mono", Menlo, monospace`;
+  for (const pin of foot.pins) {
+    const at = pinPosition(x, y, foot, pin);
+    const name = `${vertexKey(x, y)}:${pin.name}`;
+    const px = toScreenX(at.x);
+    const py = toScreenY(at.y);
+    if (pin.bits) {
+      disc(px, py, Math.max(4, s * 0.24), placed ? busColor(sim.bus(name)) : COLOR.floating);
+      continue;
+    }
+    disc(px, py, Math.max(2.5, s * 0.12), valueColor(placed ? sim.pin(name) : null));
+    if (s < 18) continue;
+    // Le numéro du bit, à côté de la barre et au-dessus de la piste.
+    const tx = px + (upright ? s * 0.32 : -s * 0.22);
+    const ty = py - (upright ? s * 0.28 : s * 0.38);
+    ctx.lineWidth = 3;
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = COLOR.background;
+    ctx.strokeText(pin.name, tx, ty);
+    ctx.fillStyle = COLOR.moduleInk;
+    ctx.fillText(pin.name, tx, ty);
+  }
+}
+
 /** Un composant posé : un rectangle, son nom, et ses broches nommées sur le bord. */
 function drawChip(x: number, y: number, foot: Footprint, placed: boolean) {
   const s = scale;
@@ -593,10 +729,11 @@ function drawChip(x: number, y: number, foot: Footprint, placed: boolean) {
   }
   for (const pin of foot.pins) {
     const at = pinPosition(x, y, foot, pin);
-    const value = placed ? sim.pin(`${vertexKey(x, y)}:${pin.name}`) : null;
+    const name = `${vertexKey(x, y)}:${pin.name}`;
     const px = toScreenX(at.x);
     const py = toScreenY(at.y);
-    disc(px, py, Math.max(2.5, s * 0.13), valueColor(value));
+    if (pin.bits) disc(px, py, Math.max(4, s * 0.22), placed ? busColor(sim.bus(name)) : COLOR.floating);
+    else disc(px, py, Math.max(2.5, s * 0.13), valueColor(placed ? sim.pin(name) : null));
     if (!text) continue;
     ctx.fillStyle = COLOR.moduleInk;
     ctx.textAlign = pin.side === 3 ? "left" : pin.side === 1 ? "right" : "center";
@@ -630,7 +767,8 @@ function drawComp(x: number, y: number, comp: Comp, placed: boolean) {
     return;
   }
   if (comp.foot) {
-    drawChip(x, y, comp.foot, placed);
+    if (comp.kind === "split") drawSplitter(x, y, comp.foot, placed);
+    else drawChip(x, y, comp.foot, placed);
     return;
   }
   const cx = toScreenX(x);
@@ -669,6 +807,28 @@ function drawComp(x: number, y: number, comp: Comp, placed: boolean) {
     ctx.fillText(comp.name, cx, ty);
   };
 
+  if (comp.bits) {
+    // Un bus : le nombre qu'il porte. Celui d'un input se change par double clic.
+    const value = comp.kind === "input" ? (comp.value ?? 0n) : placed ? sim.bus(vertexKey(x, y)) : null;
+    const text = value === null ? "?" : value === "error" ? "!" : busText(value, comp.bits);
+    ctx.font = `500 ${Math.round(s * 0.4)}px ui-monospace, "SF Mono", Menlo, monospace`;
+    const half = Math.max(s * 0.45, ctx.measureText(text).width / 2 + s * 0.14);
+    busHalf.set(comp, half);
+    ctx.beginPath();
+    ctx.roundRect(cx - half, cy - s * 0.36, half * 2, s * 0.72, comp.kind === "input" ? s * 0.08 : s * 0.36);
+    ctx.fillStyle = COLOR.raised;
+    ctx.fill();
+    ctx.strokeStyle = COLOR.moduleInk;
+    ctx.lineWidth = Math.max(1.5, s * 0.07);
+    ctx.stroke();
+    ctx.fillStyle = typeof value === "bigint" ? COLOR.moduleInk : busColor(value);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, cx, cy + s * 0.03);
+    drawName();
+    return;
+  }
+
   if (comp.kind === "output") {
     // Sortie : un voyant à la couleur de son fil (null, 0, 1 ou erreur).
     const value = placed ? sim.comp(vertexKey(x, y)) : null;
@@ -678,6 +838,28 @@ function drawComp(x: number, y: number, comp: Comp, placed: boolean) {
     ctx.stroke();
     drawPorts();
     drawName();
+    return;
+  }
+
+  if (comp.kind === "clock") {
+    // Horloge : un boîtier avec un créneau, à la couleur de la phase en cours.
+    ctx.beginPath();
+    ctx.roundRect(cx - s * 0.4, cy - s * 0.4, s * 0.8, s * 0.8, s * 0.2);
+    ctx.fillStyle = COLOR.raised;
+    ctx.fill();
+    ctx.strokeStyle = COLOR.moduleInk;
+    ctx.lineWidth = Math.max(1.5, s * 0.07);
+    ctx.stroke();
+    ctx.strokeStyle = valueColor(placed ? (sim.clock ? 1 : 0) : 0);
+    ctx.lineWidth = Math.max(1.5, s * 0.08);
+    ctx.lineJoin = "miter";
+    ctx.beginPath();
+    ctx.moveTo(cx - s * 0.26, cy + s * 0.16);
+    for (const [dx, dy] of [[-0.26, -0.16], [0, -0.16], [0, 0.16], [0.26, 0.16], [0.26, -0.16]] as const) {
+      ctx.lineTo(cx + s * dx, cy + s * dy);
+    }
+    ctx.stroke();
+    drawPorts();
     return;
   }
 
@@ -757,9 +939,14 @@ function draw() {
 
   // Pistes, un tracé par valeur. Les fils alimentés passent par-dessus les fils à null.
   const paths = new Map<Value, Path2D>();
+  const buses: string[] = [];
   for (const key of circuit.wires) {
     const { x0, y0, x1, y1 } = wireEnds(key);
     if (!visible(x0, y0)) continue;
+    if (sim.netlist.netOfBus.has(key)) {
+      buses.push(key);
+      continue;
+    }
     const value = edgeValue(key);
     let path = paths.get(value);
     if (!path) paths.set(value, (path = new Path2D()));
@@ -775,10 +962,18 @@ function draw() {
     ctx.stroke(path);
   }
 
+  // Bus : une piste épaisse, à la couleur de ce qu'elle porte ; en rouge si une piste simple s'y colle.
+  for (const key of buses) {
+    const { x0, y0, x1, y1 } = wireEnds(key);
+    const color = sim.netlist.clashes.has(key) ? COLOR.error : busColor(sim.bus(key));
+    segment(toScreenX(x0), toScreenY(y0), toScreenX(x1), toScreenY(y1), color, wireWidth() * 2.4);
+  }
+
   // Jonctions : les T et les points posés.
   for (const dot of sim.netlist.dots) {
     if (visible(dot.x, dot.y)) {
-      disc(toScreenX(dot.x), toScreenY(dot.y), Math.max(3, scale * 0.17), valueColor(sim.value(dot.net)));
+      const radius = Math.max(3, scale * (dot.wide ? 0.26 : 0.17));
+      disc(toScreenX(dot.x), toScreenY(dot.y), radius, dot.wide ? COLOR.low : valueColor(sim.value(dot.net)));
     }
   }
 
@@ -807,7 +1002,8 @@ function draw() {
     const { x, y } = parseVertex(key);
     const half = isTransistor(comp) ? 0.7 : comp.foot ? 0.3 : 0.52;
     const { w, h } = comp.foot ?? { w: 0, h: 0 };
-    ctx.strokeRect(toScreenX(x - half), toScreenY(y - half), scale * (w + half * 2), scale * (h + half * 2));
+    const wide = Math.max(scale * half, comp.bits && !comp.foot ? (busHalf.get(comp) ?? 0) + 4 : 0);
+    ctx.strokeRect(toScreenX(x) - wide, toScreenY(y - half), scale * w + wide * 2, scale * (h + half * 2));
   }
   for (const key of selection.points) {
     if (!circuit.points.has(key)) continue;
@@ -871,10 +1067,11 @@ function draw() {
       disc(toScreenX(port.x), toScreenY(port.y), Math.max(3, scale * 0.14), COLOR.low);
     }
     else if (tool === "point") disc(toScreenX(x), toScreenY(y), Math.max(3, scale * 0.17), COLOR.low);
-    else drawComp(x, y, { kind: tool, dir: nextDir, on: false }, false);
+    else drawComp(x, y, newComp(tool, nextDir), false);
     ctx.globalAlpha = 1;
   }
 
+  updateBitsField();
   elapsed = 0; // le temps écoulé n'avance les leviers qu'une fois
   if (moving && frame === 0) frame = requestAnimationFrame(animate);
   else if (!moving && frame === 0) lastFrame = 0;
@@ -974,12 +1171,16 @@ function paste() {
 
 function rotate() {
   // Avec une sélection, R tourne chaque transistor sélectionné d'un quart de tour, sur place.
-  const selected = [...selection.comps].filter((key) => isTransistor(circuit.comps.get(key)));
+  const turns = (comp: Comp | undefined) => isTransistor(comp) || comp?.kind === "split";
+  const selected = [...selection.comps].filter((key) => turns(circuit.comps.get(key)));
   const hoveredKey = hover ? vertexKey(Math.round(hover.wx), Math.round(hover.wy)) : "";
   const hovered = circuit.comps.get(hoveredKey);
   if (selected.length > 0) {
-    for (const key of selected) circuit.rotateComp(key);
-  } else if (hovered && isTransistor(hovered)) {
+    const stuck = selected.filter((key) => !circuit.rotateComp(key));
+    if (stuck.length > 0) flash("Pas assez de place pour tourner.");
+    const split = circuit.comps.get(selected[0]!);
+    if (split?.kind === "split") nextDir = split.dir;
+  } else if (hovered && turns(hovered)) {
     // Sinon, le transistor sous le curseur ; le prochain posé prendra la même orientation.
     circuit.rotateComp(hoveredKey);
     nextDir = hovered.dir;
@@ -994,15 +1195,21 @@ function rotate() {
 
 // ---------- Nom des broches ----------
 
-/** Broche en cours de renommage. */
+/** Broche en cours de saisie : son nom, ou sa valeur pour un input de 8 bits. */
 let renaming: string | null = null;
+let editingValue = false;
 
-function startRename(key: string) {
+const startValue = (key: string) => startRename(key, true);
+
+function startRename(key: string, value = false) {
   const comp = circuit.comps.get(key);
   if (!comp || !isPort(comp)) return;
   const { x, y } = parseVertex(key);
   renaming = key;
-  nameInput.value = comp.name ?? "";
+  editingValue = value;
+  nameInput.value = value ? String(comp.value ?? 0n) : (comp.name ?? "");
+  nameInput.maxLength = value ? 80 : NAME_MAX;
+  nameInput.setAttribute("aria-label", value ? "Valeur" : "Nom de la broche");
   nameInput.style.left = `${toScreenX(x)}px`;
   nameInput.style.top = `${toScreenY(y)}px`;
   nameInput.hidden = false;
@@ -1016,6 +1223,23 @@ function endRename(keep: boolean) {
   renaming = null;
   nameInput.hidden = true;
   const name = nameInput.value.trim();
+  if (editingValue) {
+    const comp = circuit.comps.get(key);
+    // Décimal, ou 0x… en hexadécimal et 0b… en binaire.
+    const number = /^(\d+|0x[\da-f]+|0b[01]+)$/i.test(name) ? BigInt(name) : null;
+    if (keep && comp?.bits && number !== null && number === maskValue(number, comp.bits)) {
+      comp.value = number;
+      // Comme un interrupteur : la simulation repart, et ce n'est pas une étape d'historique.
+      sim.release();
+      updateStatus();
+      const history = historyOf(openId);
+      history.steps[history.index] = snapshot();
+      sync();
+      save();
+    } else if (keep) flash(`Valeur refusée : ce n'est pas un nombre de ${comp?.bits} bits.`);
+    draw();
+    return;
+  }
   const old = circuit.comps.get(key)?.name;
   if (keep && name !== old) {
     // Renommer ne change pas les fils : la simulation continue, sans perdre l'état des bascules.
@@ -1030,7 +1254,6 @@ function endRename(keep: boolean) {
   draw();
 }
 
-nameInput.maxLength = NAME_MAX;
 nameInput.addEventListener("keydown", (event) => {
   event.stopPropagation(); // les raccourcis du circuit ne s'appliquent pas pendant la saisie
   if (event.key === "Enter") endRename(true);
@@ -1045,6 +1268,7 @@ canvas.addEventListener("dblclick", (event) => {
   if (hit?.type !== "comp") return;
   const ref = circuit.comps.get(hit.key)?.ref;
   if (ref) openComponent(ref);
+  else if (circuit.comps.get(hit.key)?.kind === "input" && circuit.comps.get(hit.key)?.bits) startValue(hit.key);
   else startRename(hit.key);
 });
 
@@ -1060,6 +1284,7 @@ function pointerPosition(event: PointerEvent | WheelEvent) {
 canvas.addEventListener("pointerdown", (event) => {
   if (stroke) return;
   endRename(true);
+  bitsField.blur();
   const { sx, sy, wx, wy } = pointerPosition(event);
   const vx = Math.round(wx);
   const vy = Math.round(wy);
@@ -1131,7 +1356,7 @@ canvas.addEventListener("pointerdown", (event) => {
     touch();
   } else {
     stroke = { kind: "none" };
-    circuit.placeComp(vx, vy, { kind: tool, dir: nextDir, on: false });
+    circuit.placeComp(vx, vy, newComp(tool, nextDir));
     touch();
   }
   event.preventDefault();
@@ -1201,7 +1426,7 @@ function endStroke() {
     } else if (stroke.hit.type === "comp") {
       // Un simple clic sur un interrupteur le bascule.
       const comp = circuit.comps.get(stroke.hit.key);
-      if (comp?.kind === "switch" || comp?.kind === "input") toggleSwitch(comp);
+      if (comp?.kind === "switch" || (comp?.kind === "input" && !comp.bits)) toggleSwitch(comp);
       else if (comp?.kind === "button") pressButton(comp, false);
     }
   }
@@ -1282,10 +1507,12 @@ window.addEventListener("keydown", (event) => {
     updateCursor();
   } else if (key === "h") {
     toggleHelp();
+  } else if (key === "p" && sim.hasClock) {
+    toggleClock();
+  } else if (key === "n" && sim.hasClock) {
+    stepClock();
   } else if (key === "escape") {
     toggleHelp(false);
-    anchor = null;
-    selection = emptySelection();
   } else if (stroke) {
     return; // pas de modification au clavier pendant un geste à la souris
   } else if (key === "delete" || key === "backspace") {
@@ -1311,6 +1538,16 @@ window.addEventListener("blur", () => {
   spaceHeld = false;
   updateCursor();
 });
+
+// Échap ramène toujours à l'outil Sélection, même depuis un champ de saisie ou un menu : en
+// capture, pour passer avant ceux qui gardent la touche pour eux.
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key === "Escape") selectTool("select");
+  },
+  true,
+);
 
 // ---------- Aide ----------
 
@@ -1370,6 +1607,30 @@ document.querySelector<HTMLButtonElement>("#import")!.addEventListener("click", 
   fileInput.click();
   (event.currentTarget as HTMLButtonElement).blur();
 });
+bitsField.min = String(BUS_MIN);
+bitsField.max = String(BUS_MAX);
+bitsField.addEventListener("change", () => setBits(Number(bitsField.value)));
+bitsField.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" || event.key === "Escape") bitsField.blur();
+});
+runButton.addEventListener("click", () => {
+  toggleClock();
+  runButton.blur();
+});
+document.querySelector<HTMLButtonElement>("#clock-step")!.addEventListener("click", (event) => {
+  stepClock();
+  (event.currentTarget as HTMLButtonElement).blur();
+});
+for (const button of speedButtons) {
+  button.addEventListener("click", () => {
+    // Un second clic sur « Lent » revient à la vitesse normale.
+    if (button.dataset.speed === "slow" && sim.speed === "slow") sim.speed = "hz1";
+    else if (isSpeed(button.dataset.speed)) sim.speed = button.dataset.speed;
+    button.blur();
+    updateClockBar();
+    save();
+  });
+}
 window.addEventListener("resize", resize);
 
 // ---------- Démarrage ----------
